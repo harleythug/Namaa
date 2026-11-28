@@ -7,11 +7,7 @@ export interface PortfolioState {
 
 /**
  * Realistic Saudi long-term dividend investing starter portfolio.
- * Demonstrates the exact free-shares mechanism:
- * - Aramco (2222.SR) & Al Rajhi (1120.SR) & stc (7010.SR) bought from own capital.
- * - Dividends collected from those holdings were used to purchase Alinma Bank (1150.SR)
- *   as 100% FREE profit-funded shares (0 SAR out-of-pocket cost, full market value added!),
- *   plus additional free shares of stc (7010.SR) lowering its effective out-of-pocket cost.
+ * Demonstrates the exact free-shares mechanism + clear Zakat status notes per company.
  */
 export const SEED_PORTFOLIO: PortfolioState = {
   assets: [
@@ -25,6 +21,10 @@ export const SEED_PORTFOLIO: PortfolioState = {
       changePercent: 0.36,
       dividendYieldPercent: 6.4,
       priceSource: 'سعر مرجعي (تداول)',
+      zakatStatus: 'company_pays',
+      zakatNote: 'شركة مساهمة سعودية تدفع الزكاة لهيئة الزكاة والضريبة والجمارك سنوياً.',
+      purificationRatioPercent: 0,
+      dividendMonths: [3, 6, 9, 12],
     },
     {
       symbol: '1120.SR',
@@ -36,6 +36,10 @@ export const SEED_PORTFOLIO: PortfolioState = {
       changePercent: 0.88,
       dividendYieldPercent: 3.0,
       priceSource: 'سعر مرجعي (تداول)',
+      zakatStatus: 'company_pays',
+      zakatNote: 'مصرف إسلامي سعودي يدفع الزكاة الشرعية عن مساهميه لهيئة الزكاة والضريبة والجمارك.',
+      purificationRatioPercent: 0,
+      dividendMonths: [4, 10],
     },
     {
       symbol: '7010.SR',
@@ -47,6 +51,10 @@ export const SEED_PORTFOLIO: PortfolioState = {
       changePercent: -0.24,
       dividendYieldPercent: 5.3,
       priceSource: 'سعر مرجعي (تداول)',
+      zakatStatus: 'company_pays',
+      zakatNote: 'شركة مساهمة سعودية تدفع الزكاة الشرعية لهيئة الزكاة والضريبة والجمارك.',
+      purificationRatioPercent: 0,
+      dividendMonths: [3, 6, 9, 12],
     },
     {
       symbol: '1150.SR',
@@ -58,6 +66,10 @@ export const SEED_PORTFOLIO: PortfolioState = {
       changePercent: 0.68,
       dividendYieldPercent: 3.9,
       priceSource: 'سعر مرجعي (تداول)',
+      zakatStatus: 'company_pays',
+      zakatNote: 'مصرف إسلامي سعودي يدفع الزكاة الشرعية سنوياً لهيئة الزكاة والضريبة والجمارك.',
+      purificationRatioPercent: 0,
+      dividendMonths: [3, 6, 9, 12],
     },
   ],
   transactions: [
@@ -176,6 +188,10 @@ export const EXAMPLE_100_50_PORTFOLIO: PortfolioState = {
       changePercent: 0,
       dividendYieldPercent: 6.0,
       priceSource: 'مثال توضيحي',
+      zakatStatus: 'company_pays',
+      zakatNote: 'شركة سعودية تدفع الزكاة لهيئة الزكاة والضريبة والجمارك.',
+      purificationRatioPercent: 0,
+      dividendMonths: [3, 6, 9, 12],
     },
     {
       symbol: '1120.SR',
@@ -187,6 +203,10 @@ export const EXAMPLE_100_50_PORTFOLIO: PortfolioState = {
       changePercent: 0,
       dividendYieldPercent: 3.5,
       priceSource: 'مثال توضيحي',
+      zakatStatus: 'company_pays',
+      zakatNote: 'مصرف إسلامي سعودي يدفع الزكاة سنوياً لهيئة الزكاة والضريبة والجمارك.',
+      purificationRatioPercent: 0,
+      dividendMonths: [4, 10],
     },
   ],
   transactions: [
@@ -228,19 +248,188 @@ export const EXAMPLE_100_50_PORTFOLIO: PortfolioState = {
 };
 
 export const POPULAR_STOCKS_CATALOG: Array<
-  Pick<StockAsset, 'symbol' | 'name' | 'sector' | 'market' | 'currency' | 'currentPrice' | 'dividendYieldPercent'>
+  Pick<
+    StockAsset,
+    | 'symbol'
+    | 'name'
+    | 'sector'
+    | 'market'
+    | 'currency'
+    | 'currentPrice'
+    | 'dividendYieldPercent'
+    | 'zakatStatus'
+    | 'zakatNote'
+    | 'purificationRatioPercent'
+    | 'dividendMonths'
+  >
 > = [
-  { symbol: '2222.SR', name: 'أرامكو السعودية', sector: 'الطاقة', market: 'TADAWUL', currency: 'SAR', currentPrice: 27.6, dividendYieldPercent: 6.4 },
-  { symbol: '1120.SR', name: 'مصرف الراجحي', sector: 'المصارف', market: 'TADAWUL', currency: 'SAR', currentPrice: 91.4, dividendYieldPercent: 3.0 },
-  { symbol: '7010.SR', name: 'شركة الاتصالات السعودية (stc)', sector: 'الاتصالات', market: 'TADAWUL', currency: 'SAR', currentPrice: 41.2, dividendYieldPercent: 5.3 },
-  { symbol: '1180.SR', name: 'البنك الأهلي السعودي', sector: 'المصارف', market: 'TADAWUL', currency: 'SAR', currentPrice: 34.5, dividendYieldPercent: 5.1 },
-  { symbol: '1150.SR', name: 'مصرف الإنماء', sector: 'المصارف', market: 'TADAWUL', currency: 'SAR', currentPrice: 29.5, dividendYieldPercent: 3.9 },
-  { symbol: '2010.SR', name: 'سابك', sector: 'المواد الأساسية', market: 'TADAWUL', currency: 'SAR', currentPrice: 68.2, dividendYieldPercent: 4.8 },
-  { symbol: '2280.SR', name: 'المراعي', sector: 'إنتاج الأغذية', market: 'TADAWUL', currency: 'SAR', currentPrice: 56.8, dividendYieldPercent: 1.8 },
-  { symbol: '1211.SR', name: 'معادن', sector: 'المواد الأساسية', market: 'TADAWUL', currency: 'SAR', currentPrice: 48.9, dividendYieldPercent: 0 },
-  { symbol: '5110.SR', name: 'السعودية للكهرباء', sector: 'المرافق العامة', market: 'TADAWUL', currency: 'SAR', currentPrice: 16.4, dividendYieldPercent: 4.2 },
-  { symbol: '4013.SR', name: 'سليمان الحبيب', sector: 'الرعاية الصحية', market: 'TADAWUL', currency: 'SAR', currentPrice: 288.0, dividendYieldPercent: 1.6 },
-  { symbol: 'AAPL', name: 'أبل (Apple)', sector: 'التقنية', market: 'US', currency: 'USD', currentPrice: 228.0, dividendYieldPercent: 0.45 },
-  { symbol: 'MSFT', name: 'مايكروسوفت (Microsoft)', sector: 'التقنية', market: 'US', currency: 'USD', currentPrice: 425.0, dividendYieldPercent: 0.72 },
-  { symbol: 'SCHD', name: 'صندوق التوزيعات الأمريكي (SCHD)', sector: 'صناديق توزيعات', market: 'US', currency: 'USD', currentPrice: 28.4, dividendYieldPercent: 3.5 },
+  {
+    symbol: '2222.SR',
+    name: 'أرامكو السعودية',
+    sector: 'الطاقة',
+    market: 'TADAWUL',
+    currency: 'SAR',
+    currentPrice: 27.6,
+    dividendYieldPercent: 6.4,
+    zakatStatus: 'company_pays',
+    zakatNote: 'شركة سعودية تدفع الزكاة لهيئة الزكاة والضريبة والجمارك.',
+    purificationRatioPercent: 0,
+    dividendMonths: [3, 6, 9, 12],
+  },
+  {
+    symbol: '1120.SR',
+    name: 'مصرف الراجحي',
+    sector: 'المصارف',
+    market: 'TADAWUL',
+    currency: 'SAR',
+    currentPrice: 91.4,
+    dividendYieldPercent: 3.0,
+    zakatStatus: 'company_pays',
+    zakatNote: 'مصرف إسلامي سعودي يدفع الزكاة الشرعية للهيئة سنوياً.',
+    purificationRatioPercent: 0,
+    dividendMonths: [4, 10],
+  },
+  {
+    symbol: '7010.SR',
+    name: 'شركة الاتصالات السعودية (stc)',
+    sector: 'الاتصالات',
+    market: 'TADAWUL',
+    currency: 'SAR',
+    currentPrice: 41.2,
+    dividendYieldPercent: 5.3,
+    zakatStatus: 'company_pays',
+    zakatNote: 'شركة مساهمة سعودية تدفع الزكاة الشرعية لهيئة الزكاة والضريبة والجمارك.',
+    purificationRatioPercent: 0,
+    dividendMonths: [3, 6, 9, 12],
+  },
+  {
+    symbol: '1180.SR',
+    name: 'البنك الأهلي السعودي',
+    sector: 'المصارف',
+    market: 'TADAWUL',
+    currency: 'SAR',
+    currentPrice: 34.5,
+    dividendYieldPercent: 5.1,
+    zakatStatus: 'company_pays',
+    zakatNote: 'بنك سعودي يدفع الزكاة لهيئة الزكاة والضريبة والجمارك سنوياً.',
+    purificationRatioPercent: 0,
+    dividendMonths: [4, 10],
+  },
+  {
+    symbol: '1150.SR',
+    name: 'مصرف الإنماء',
+    sector: 'المصارف',
+    market: 'TADAWUL',
+    currency: 'SAR',
+    currentPrice: 29.5,
+    dividendYieldPercent: 3.9,
+    zakatStatus: 'company_pays',
+    zakatNote: 'مصرف إسلامي سعودي يدفع الزكاة الشرعية سنوياً للهيئة.',
+    purificationRatioPercent: 0,
+    dividendMonths: [3, 6, 9, 12],
+  },
+  {
+    symbol: '2010.SR',
+    name: 'سابك',
+    sector: 'المواد الأساسية',
+    market: 'TADAWUL',
+    currency: 'SAR',
+    currentPrice: 68.2,
+    dividendYieldPercent: 4.8,
+    zakatStatus: 'company_pays',
+    zakatNote: 'شركة مساهمة سعودية تدفع الزكاة الشرعية لهيئة الزكاة والضريبة والجمارك.',
+    purificationRatioPercent: 0,
+    dividendMonths: [4, 10],
+  },
+  {
+    symbol: '2280.SR',
+    name: 'المراعي',
+    sector: 'إنتاج الأغذية',
+    market: 'TADAWUL',
+    currency: 'SAR',
+    currentPrice: 56.8,
+    dividendYieldPercent: 1.8,
+    zakatStatus: 'company_pays',
+    zakatNote: 'شركة سعودية تدفع الزكاة الشرعية لهيئة الزكاة والضريبة والجمارك.',
+    purificationRatioPercent: 0,
+    dividendMonths: [5],
+  },
+  {
+    symbol: '1211.SR',
+    name: 'معادن',
+    sector: 'المواد الأساسية',
+    market: 'TADAWUL',
+    currency: 'SAR',
+    currentPrice: 48.9,
+    dividendYieldPercent: 0,
+    zakatStatus: 'company_pays',
+    zakatNote: 'شركة سعودية تدفع الزكاة لهيئة الزكاة والضريبة والجمارك.',
+    purificationRatioPercent: 0,
+    dividendMonths: [],
+  },
+  {
+    symbol: '5110.SR',
+    name: 'السعودية للكهرباء',
+    sector: 'المرافق العامة',
+    market: 'TADAWUL',
+    currency: 'SAR',
+    currentPrice: 16.4,
+    dividendYieldPercent: 4.2,
+    zakatStatus: 'company_pays',
+    zakatNote: 'شركة سعودية تدفع الزكاة الشرعية للهيئة سنوياً.',
+    purificationRatioPercent: 0,
+    dividendMonths: [5],
+  },
+  {
+    symbol: '4013.SR',
+    name: 'سليمان الحبيب',
+    sector: 'الرعاية الصحية',
+    market: 'TADAWUL',
+    currency: 'SAR',
+    currentPrice: 288.0,
+    dividendYieldPercent: 1.6,
+    zakatStatus: 'company_pays',
+    zakatNote: 'شركة مساهمة سعودية تدفع الزكاة الشرعية للهيئة سنوياً.',
+    purificationRatioPercent: 0,
+    dividendMonths: [3, 6, 9, 12],
+  },
+  {
+    symbol: 'AAPL',
+    name: 'أبل (Apple)',
+    sector: 'التقنية',
+    market: 'US',
+    currency: 'USD',
+    currentPrice: 228.0,
+    dividendYieldPercent: 0.45,
+    zakatStatus: 'investor_pays',
+    zakatNote: 'شركة أمريكية لا تدفع الزكاة الشرعية عن المساهمين — يلزم المستثمر حساب زكاتها.',
+    purificationRatioPercent: 0,
+    dividendMonths: [2, 5, 8, 11],
+  },
+  {
+    symbol: 'MSFT',
+    name: 'مايكروسوفت (Microsoft)',
+    sector: 'التقنية',
+    market: 'US',
+    currency: 'USD',
+    currentPrice: 425.0,
+    dividendYieldPercent: 0.72,
+    zakatStatus: 'investor_pays',
+    zakatNote: 'شركة أمريكية لا تدفع الزكاة الشرعية عن المساهمين — يلزم المستثمر حساب زكاتها.',
+    purificationRatioPercent: 0,
+    dividendMonths: [3, 6, 9, 12],
+  },
+  {
+    symbol: 'SCHD',
+    name: 'صندوق التوزيعات الأمريكي (SCHD)',
+    sector: 'صناديق توزيعات',
+    market: 'US',
+    currency: 'USD',
+    currentPrice: 28.4,
+    dividendYieldPercent: 3.5,
+    zakatStatus: 'investor_pays',
+    zakatNote: 'صندوق متداول أمريكي لا يدفع الزكاة — يلزم المستثمر إخراج زكاتها بنفسه.',
+    purificationRatioPercent: 0,
+    dividendMonths: [3, 6, 9, 12],
+  },
 ];

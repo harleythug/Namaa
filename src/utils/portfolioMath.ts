@@ -189,6 +189,26 @@ export function calculatePortfolioSummary(
       );
 
       totalRealizedGainsSar = round2(totalRealizedGainsSar + realizedGain);
+      continue;
+    }
+
+    if (tx.type === 'bonus') {
+      const bonusShares = Math.max(0, tx.shares ?? 0);
+      if (bonusShares <= 0) continue;
+      // Bonus shares granted by the company cost 0 SAR out-of-pocket and do NOT drain the cash profit pool!
+      acc.totalShares = round4(acc.totalShares + bonusShares);
+      acc.profitFundedShares = round4(acc.profitFundedShares + bonusShares);
+      continue;
+    }
+
+    if (tx.type === 'split') {
+      const factor = tx.splitFactor ?? 0;
+      if (!Number.isFinite(factor) || factor <= 0 || acc.totalShares <= 0) continue;
+      // Stock split multiplies share counts while keeping out-of-pocket cost identical
+      acc.totalShares = round4(acc.totalShares * factor);
+      acc.capitalShares = round4(acc.capitalShares * factor);
+      acc.profitFundedShares = round4(acc.profitFundedShares * factor);
+      continue;
     }
   }
 

@@ -1,0 +1,292 @@
+{
+  "entities": {
+    "UserPortfolioMeta": {
+      "title": "UserPortfolioMeta",
+      "description": "Root portfolio settings document owned by an authenticated investor. Stores Zakat preferences and monthly passive income goal without storing PII.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the portfolio owner.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "excludeCompanyPaidZakat": {
+          "type": "boolean",
+          "description": "Whether companies that already pay Zakat are excluded from personal Zakat calculation."
+        },
+        "zakatBasis": {
+          "type": "string",
+          "enum": ["zakatable_pool_25", "full_market_value"],
+          "description": "Methodology used to estimate Zakat on non-Zakat-paying long-term stocks."
+        },
+        "monthlyDividendGoalSar": {
+          "type": "number",
+          "description": "Target monthly passive dividend income goal in SAR for the Financial Freedom tracker."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the portfolio settings document was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the portfolio settings document was last updated."
+        }
+      },
+      "required": ["ownerId", "excludeCompanyPaidZakat", "zakatBasis", "createdAt", "updatedAt"]
+    },
+    "StockAssetDoc": {
+      "title": "StockAssetDoc",
+      "description": "A stock or ETF tracked in the investor's portfolio, including live market price, Zakat status note, and dividend schedule.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "symbol": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "sector": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "market": {
+          "type": "string",
+          "enum": ["TADAWUL", "US"]
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["SAR", "USD"]
+        },
+        "currentPrice": {
+          "type": "number"
+        },
+        "changePercent": {
+          "type": "number"
+        },
+        "dividendYieldPercent": {
+          "type": "number"
+        },
+        "zakatStatus": {
+          "type": "string",
+          "enum": ["company_pays", "investor_pays", "unknown"]
+        },
+        "zakatNote": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "purificationRatioPercent": {
+          "type": "number"
+        },
+        "dividendMonths": {
+          "type": "array",
+          "description": "Bounded list of up to 12 calendar months (1-12) when dividends are typically distributed."
+        },
+        "priceSource": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "lastUpdatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "symbol",
+        "name",
+        "sector",
+        "market",
+        "currency",
+        "currentPrice",
+        "changePercent",
+        "dividendYieldPercent",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PortfolioTransactionDoc": {
+      "title": "PortfolioTransactionDoc",
+      "description": "A chronological investment transaction (buy, dividend, sell, bonus, or split) with capital vs. profit funding split.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "date": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 20
+        },
+        "type": {
+          "type": "string",
+          "enum": ["buy", "dividend", "sell", "bonus", "split"]
+        },
+        "symbol": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "shares": {
+          "type": "number"
+        },
+        "pricePerShare": {
+          "type": "number"
+        },
+        "splitFactor": {
+          "type": "number"
+        },
+        "totalAmountSar": {
+          "type": "number"
+        },
+        "fundingSource": {
+          "type": "string",
+          "enum": ["capital", "profits", "mixed"]
+        },
+        "profitFundedAmountSar": {
+          "type": "number"
+        },
+        "capitalFundedAmountSar": {
+          "type": "number"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "date", "type", "symbol", "totalAmountSar", "createdAt", "updatedAt"]
+    },
+    "WatchlistItemDoc": {
+      "title": "WatchlistItemDoc",
+      "description": "A long-term stock tracked on the investor's watchlist with target entry price, fundamentals, and Zakat status note.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "symbol": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "sector": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "market": {
+          "type": "string",
+          "enum": ["TADAWUL", "US"]
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["SAR", "USD"]
+        },
+        "currentPrice": {
+          "type": "number"
+        },
+        "targetPrice": {
+          "type": "number"
+        },
+        "dividendYieldPercent": {
+          "type": "number"
+        },
+        "peRatio": {
+          "type": "number"
+        },
+        "zakatStatus": {
+          "type": "string",
+          "enum": ["company_pays", "investor_pays", "unknown"]
+        },
+        "zakatNote": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "addedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "symbol",
+        "name",
+        "sector",
+        "market",
+        "currency",
+        "currentPrice",
+        "targetPrice",
+        "dividendYieldPercent",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPortfolioMeta" },
+      "description": "Private investor portfolio settings document keyed by Firebase Auth UID."
+    },
+    "/users/{userId}/assets/{assetId}": {
+      "schema": { "$ref": "#/entities/StockAssetDoc" },
+      "description": "Subcollection of stock assets held or tracked by the investor."
+    },
+    "/users/{userId}/transactions/{transactionId}": {
+      "schema": { "$ref": "#/entities/PortfolioTransactionDoc" },
+      "description": "Subcollection of buy, dividend, sell, bonus, and split ledger records for the investor."
+    },
+    "/users/{userId}/watchlist/{itemId}": {
+      "schema": { "$ref": "#/entities/WatchlistItemDoc" },
+      "description": "Subcollection of long-term watchlist stocks with target buy prices and Zakat notes."
+    }
+  }
+}

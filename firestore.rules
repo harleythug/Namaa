@@ -1,0 +1,280 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global hardened primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.uid == userId;
+    }
+
+    function parentUserExistsAndOwned(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId))
+        && get(/databases/$(database)/documents/users/$(userId)).data.ownerId == request.auth.uid;
+    }
+
+    function isValidUserMeta(data, userId) {
+      return data.keys().hasAll(['ownerId', 'excludeCompanyPaidZakat', 'zakatBasis', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'excludeCompanyPaidZakat', 'zakatBasis', 'monthlyDividendGoalSar', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.ownerId == request.auth.uid && data.ownerId == userId
+        && data.excludeCompanyPaidZakat is bool
+        && data.zakatBasis is string && data.zakatBasis.size() <= 32
+        && data.zakatBasis in ['zakatable_pool_25', 'full_market_value']
+        && (!('monthlyDividendGoalSar' in data) || (data.monthlyDividendGoalSar is number && data.monthlyDividendGoalSar >= 0 && data.monthlyDividendGoalSar <= 10000000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAsset(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'symbol', 'name', 'sector', 'market', 'currency',
+          'currentPrice', 'changePercent', 'dividendYieldPercent', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'symbol', 'name', 'sector', 'market', 'currency',
+          'currentPrice', 'changePercent', 'dividendYieldPercent',
+          'zakatStatus', 'zakatNote', 'purificationRatioPercent',
+          'dividendMonths', 'priceSource', 'lastUpdatedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.ownerId == request.auth.uid && data.ownerId == userId
+        && data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 32
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && data.sector is string && data.sector.size() >= 1 && data.sector.size() <= 80
+        && data.market is string && data.market.size() <= 16 && data.market in ['TADAWUL', 'US']
+        && data.currency is string && data.currency.size() <= 8 && data.currency in ['SAR', 'USD']
+        && data.currentPrice is number && data.currentPrice >= 0
+        && data.changePercent is number
+        && data.dividendYieldPercent is number && data.dividendYieldPercent >= 0 && data.dividendYieldPercent <= 100
+        && (!('zakatStatus' in data) || (data.zakatStatus is string && data.zakatStatus.size() <= 24 && data.zakatStatus in ['company_pays', 'investor_pays', 'unknown']))
+        && (!('zakatNote' in data) || (data.zakatNote is string && data.zakatNote.size() <= 400))
+        && (!('purificationRatioPercent' in data) || (data.purificationRatioPercent is number && data.purificationRatioPercent >= 0 && data.purificationRatioPercent <= 100))
+        && (!('dividendMonths' in data) || (data.dividendMonths is list && data.dividendMonths.size() <= 12 && (data.dividendMonths.size() == 0 || (data.dividendMonths[0] is int && data.dividendMonths[0] >= 1 && data.dividendMonths[0] <= 12))))
+        && (!('priceSource' in data) || (data.priceSource is string && data.priceSource.size() <= 160))
+        && (!('lastUpdatedAt' in data) || (data.lastUpdatedAt is string && data.lastUpdatedAt.size() <= 64))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTransaction(data, userId) {
+      return data.keys().hasAll(['ownerId', 'date', 'type', 'symbol', 'totalAmountSar', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'date', 'type', 'symbol', 'shares', 'pricePerShare', 'splitFactor',
+          'totalAmountSar', 'fundingSource', 'profitFundedAmountSar',
+          'capitalFundedAmountSar', 'note', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.ownerId == request.auth.uid && data.ownerId == userId
+        && data.date is string && data.date.size() >= 8 && data.date.size() <= 20
+        && data.type is string && data.type.size() <= 16 && data.type in ['buy', 'dividend', 'sell', 'bonus', 'split']
+        && data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 32
+        && data.totalAmountSar is number && data.totalAmountSar >= 0
+        && (!('shares' in data) || (data.shares is number && data.shares >= 0))
+        && (!('pricePerShare' in data) || (data.pricePerShare is number && data.pricePerShare >= 0))
+        && (!('splitFactor' in data) || (data.splitFactor is number && data.splitFactor > 0 && data.splitFactor <= 1000))
+        && (!('fundingSource' in data) || (data.fundingSource is string && data.fundingSource.size() <= 16 && data.fundingSource in ['capital', 'profits', 'mixed']))
+        && (!('profitFundedAmountSar' in data) || (data.profitFundedAmountSar is number && data.profitFundedAmountSar >= 0))
+        && (!('capitalFundedAmountSar' in data) || (data.capitalFundedAmountSar is number && data.capitalFundedAmountSar >= 0))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 400))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWatchlistItem(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'symbol', 'name', 'sector', 'market', 'currency',
+          'currentPrice', 'targetPrice', 'dividendYieldPercent', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'symbol', 'name', 'sector', 'market', 'currency',
+          'currentPrice', 'targetPrice', 'dividendYieldPercent', 'peRatio',
+          'zakatStatus', 'zakatNote', 'note', 'addedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.ownerId == request.auth.uid && data.ownerId == userId
+        && data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 32
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && data.sector is string && data.sector.size() >= 1 && data.sector.size() <= 80
+        && data.market is string && data.market.size() <= 16 && data.market in ['TADAWUL', 'US']
+        && data.currency is string && data.currency.size() <= 8 && data.currency in ['SAR', 'USD']
+        && data.currentPrice is number && data.currentPrice >= 0
+        && data.targetPrice is number && data.targetPrice >= 0
+        && data.dividendYieldPercent is number && data.dividendYieldPercent >= 0 && data.dividendYieldPercent <= 100
+        && (!('peRatio' in data) || (data.peRatio is number && data.peRatio >= 0 && data.peRatio <= 10000))
+        && (!('zakatStatus' in data) || (data.zakatStatus is string && data.zakatStatus.size() <= 24 && data.zakatStatus in ['company_pays', 'investor_pays', 'unknown']))
+        && (!('zakatNote' in data) || (data.zakatNote is string && data.zakatNote.size() <= 400))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 400))
+        && (!('addedAt' in data) || (data.addedAt is string && data.addedAt.size() <= 64))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Root user portfolio settings document
+    match /users/{userId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserMeta(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserMeta(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'excludeCompanyPaidZakat', 'zakatBasis', 'monthlyDividendGoalSar', 'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId);
+
+      // Subcollection: Stock Assets
+      match /assets/{assetId} {
+        allow get: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(assetId)
+          && parentUserExistsAndOwned(userId);
+
+        allow list: if isVerifiedOwner(userId)
+          && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(assetId)
+          && isValidAsset(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExistsAndOwned(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(assetId)
+          && isValidAsset(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && parentUserExistsAndOwned(userId)
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'currentPrice', 'changePercent', 'priceSource', 'lastUpdatedAt', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'zakatStatus', 'zakatNote', 'purificationRatioPercent', 'dividendMonths', 'dividendYieldPercent', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'sector', 'market', 'currency', 'currentPrice', 'changePercent',
+              'dividendYieldPercent', 'zakatStatus', 'zakatNote', 'purificationRatioPercent',
+              'dividendMonths', 'priceSource', 'lastUpdatedAt', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(assetId)
+          && parentUserExistsAndOwned(userId);
+      }
+
+      // Subcollection: Investment Transactions
+      match /transactions/{transactionId} {
+        allow get: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(transactionId)
+          && parentUserExistsAndOwned(userId);
+
+        allow list: if isVerifiedOwner(userId)
+          && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(transactionId)
+          && isValidTransaction(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExistsAndOwned(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(transactionId)
+          && isValidTransaction(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && parentUserExistsAndOwned(userId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'date', 'type', 'symbol', 'shares', 'pricePerShare', 'splitFactor', 'totalAmountSar',
+            'fundingSource', 'profitFundedAmountSar', 'capitalFundedAmountSar', 'note', 'updatedAt'
+          ]);
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(transactionId)
+          && parentUserExistsAndOwned(userId);
+      }
+
+      // Subcollection: Long-Term Investment Watchlist
+      match /watchlist/{itemId} {
+        allow get: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(itemId)
+          && parentUserExistsAndOwned(userId);
+
+        allow list: if isVerifiedOwner(userId)
+          && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(itemId)
+          && isValidWatchlistItem(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExistsAndOwned(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(itemId)
+          && isValidWatchlistItem(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && parentUserExistsAndOwned(userId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'sector', 'market', 'currency', 'currentPrice', 'targetPrice',
+            'dividendYieldPercent', 'peRatio', 'zakatStatus', 'zakatNote', 'note', 'addedAt', 'updatedAt'
+          ]);
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(itemId)
+          && parentUserExistsAndOwned(userId);
+      }
+    }
+  }
+}

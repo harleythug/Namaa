@@ -18,7 +18,7 @@ interface LedgerViewProps {
   onOpenStatementImport: () => void;
 }
 
-type LedgerFilter = 'all' | 'free_buy' | 'capital_buy' | 'dividend' | 'sell';
+type LedgerFilter = 'all' | 'free_buy' | 'capital_buy' | 'dividend' | 'corporate' | 'sell';
 
 export function LedgerView({
   transactions,
@@ -43,8 +43,12 @@ export function LedgerView({
         if (filter === 'all') return true;
         if (filter === 'dividend') return tx.type === 'dividend';
         if (filter === 'sell') return tx.type === 'sell';
+        if (filter === 'corporate') return tx.type === 'bonus' || tx.type === 'split';
         if (filter === 'free_buy') {
-          return tx.type === 'buy' && (tx.fundingSource === 'profits' || tx.fundingSource === 'mixed');
+          return (
+            (tx.type === 'buy' && (tx.fundingSource === 'profits' || tx.fundingSource === 'mixed')) ||
+            tx.type === 'bonus'
+          );
         }
         if (filter === 'capital_buy') {
           return tx.type === 'buy' && tx.fundingSource !== 'profits';
@@ -56,6 +60,15 @@ export function LedgerView({
   const describeType = (tx: PortfolioTransaction): { label: string; accent: string } => {
     if (tx.type === 'dividend') {
       return { label: 'أرباح وتوزيعات نقدية', accent: 'text-emerald-800' };
+    }
+    if (tx.type === 'bonus') {
+      return { label: 'أسهم منحة مجانية (0 ر.س)', accent: 'text-[#0F5132]' };
+    }
+    if (tx.type === 'split') {
+      return {
+        label: `تجزئة أسهم (${tx.splitFactor ?? 1}:1)`,
+        accent: 'text-slate-800',
+      };
     }
     if (tx.type === 'sell') {
       return { label: 'بيع أسهم', accent: 'text-slate-700' };
@@ -123,6 +136,7 @@ export function LedgerView({
                   { id: 'free_buy', label: 'أسهم مجانية' },
                   { id: 'capital_buy', label: 'من مالي' },
                   { id: 'dividend', label: 'توزيعات' },
+                  { id: 'corporate', label: 'منح وتجزئة' },
                   { id: 'sell', label: 'بيع' },
                 ] as const
               ).map((item) => (
@@ -225,10 +239,18 @@ export function LedgerView({
                   <div className="flex items-center justify-between gap-4 sm:justify-end">
                     <div className="text-right sm:text-left">
                       <div className="text-sm font-bold text-slate-950">
-                        <Money
-                          value={tx.totalAmountSar}
-                          showPlus={tx.type === 'dividend'}
-                        />
+                        {tx.type === 'bonus' ? (
+                          <span className="text-[#0F5132]">+{formatShares(tx.shares ?? 0)} سهم منحة</span>
+                        ) : tx.type === 'split' ? (
+                          <span className="font-mono num-ltr text-slate-900">
+                            ×{tx.splitFactor ?? 1} تجزئة
+                          </span>
+                        ) : (
+                          <Money
+                            value={tx.totalAmountSar}
+                            showPlus={tx.type === 'dividend'}
+                          />
+                        )}
                       </div>
                       {capitalHit !== null && (
                         <div
@@ -245,6 +267,11 @@ export function LedgerView({
                               من مالك الخاص: <Money value={capitalHit} />
                             </>
                           )}
+                        </div>
+                      )}
+                      {tx.type === 'bonus' && (
+                        <div className="text-xs font-semibold text-[#0F5132]">
+                          تكلفة من مالك الخاص: <Money value={0} />
                         </div>
                       )}
                     </div>

@@ -1,10 +1,14 @@
 import type {
   AiAnalysisResponse,
+  CompanyEventsResponse,
   LivePriceRefreshResponse,
   PortfolioSummary,
   StockAsset,
   StockLookupResponse,
+  TasiBenchmarkResponse,
+  ZakatResearchResponse,
 } from '../types/portfolio';
+import type { ProfitRebalancePlan } from '../utils/wealthAnalytics';
 
 export async function refreshLivePrices(
   assets: StockAsset[]
@@ -43,6 +47,59 @@ export async function lookupStockByQuery(query: string): Promise<StockLookupResp
   return data as StockLookupResponse;
 }
 
+export async function researchPortfolioZakat(
+  assets: StockAsset[]
+): Promise<ZakatResearchResponse> {
+  const response = await fetch('/api/stocks/zakat-research', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      symbols: assets.map((a) => ({
+        symbol: a.symbol,
+        name: a.name,
+        market: a.market,
+        sector: a.sector,
+      })),
+    }),
+  });
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(data.error || 'تعذر فحص حالة الزكاة من المواقع الموثوقة حالياً.');
+  }
+  return data as ZakatResearchResponse;
+}
+
+export async function fetchTasiBenchmark(): Promise<TasiBenchmarkResponse> {
+  const response = await fetch('/api/market/tasi');
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(data.error || 'تعذر جلب بيانات مؤشر تاسي (TASI) حالياً.');
+  }
+  return data as TasiBenchmarkResponse;
+}
+
+export async function fetchCompanyEvents(
+  assets: StockAsset[]
+): Promise<CompanyEventsResponse> {
+  const response = await fetch('/api/stocks/events', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      symbols: assets.map((a) => ({
+        symbol: a.symbol,
+        name: a.name,
+        market: a.market,
+      })),
+    }),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(data.error || 'تعذر جلب إعلانات شركاتك من المصادر الموثوقة حالياً.');
+  }
+  return data as CompanyEventsResponse;
+}
+
 export async function askInvestmentAdvisor(
   question: string,
   summary: PortfolioSummary
@@ -70,6 +127,7 @@ export async function askInvestmentAdvisor(
       marketValueSar: h.marketValueSar,
       weightPercent: h.weightPercent,
       dividendYieldPercent: h.asset.dividendYieldPercent,
+      zakatStatus: h.asset.zakatStatus,
     })),
   };
 
@@ -82,6 +140,38 @@ export async function askInvestmentAdvisor(
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     throw new Error(data.error || 'تعذر الاتصال بالمستشار الاستثماري حالياً.');
+  }
+  return data as AiAnalysisResponse;
+}
+
+export async function askRebalanceRationale(
+  plan: ProfitRebalancePlan,
+  summary: PortfolioSummary
+): Promise<AiAnalysisResponse> {
+  const response = await fetch('/api/ai/rebalance', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      budgetSar: plan.budgetSar,
+      strategy: plan.strategy,
+      totalMarketValueSar: summary.totalMarketValueSar,
+      freePortfolioPercent: summary.freePortfolioPercent,
+      recommendations: plan.recommendations.map((r) => ({
+        symbol: r.holding.asset.symbol,
+        name: r.holding.asset.name,
+        sector: r.holding.asset.sector,
+        currentWeightPercent: r.currentWeightPercent,
+        projectedWeightPercent: r.projectedWeightPercent,
+        allocatedBudgetSar: r.allocatedBudgetSar,
+        estimatedFreeShares: r.estimatedFreeShares,
+        dividendYieldPercent: r.holding.asset.dividendYieldPercent,
+      })),
+    }),
+  });
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(data.error || 'تعذر توليد التحليل الذكي لخطة إعادة التوازن.');
   }
   return data as AiAnalysisResponse;
 }
@@ -132,4 +222,3 @@ export async function parseStatementWithAi(payload: {
   }
   return data as StatementParseApiResponse;
 }
-

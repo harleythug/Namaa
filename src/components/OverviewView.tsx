@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import {
   ExternalLink,
   FileSpreadsheet,
+  FileText,
   Gift,
   Plus,
   RefreshCw,
@@ -33,6 +34,7 @@ interface OverviewViewProps {
   onLoadExample10050: () => void;
   onOpenAdvisor: () => void;
   onOpenStatementImport: () => void;
+  onOpenReport: () => void;
 }
 
 type HoldingFilter = 'all' | 'has_free' | 'capital_only';
@@ -48,6 +50,7 @@ export function OverviewView({
   onLoadExample10050,
   onOpenAdvisor,
   onOpenStatementImport,
+  onOpenReport,
 }: OverviewViewProps) {
   const [filter, setFilter] = useState<HoldingFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -140,15 +143,26 @@ export function OverviewView({
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={onRefreshPrices}
-          disabled={isRefreshingPrices || summary.holdings.length === 0}
-          className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-2 rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2 text-xs font-semibold text-slate-800 transition-colors hover:bg-stone-100 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${isRefreshingPrices ? 'animate-spin' : ''}`} />
-          <span>{isRefreshingPrices ? 'جاري التحديث...' : 'تحديث الأسعار الآن'}</span>
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenReport}
+            disabled={summary.holdings.length === 0}
+            className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 transition-colors hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
+          >
+            <FileText className="h-3.5 w-3.5 text-[#0F5132]" />
+            <span>تقرير PDF</span>
+          </button>
+          <button
+            type="button"
+            onClick={onRefreshPrices}
+            disabled={isRefreshingPrices || summary.holdings.length === 0}
+            className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-2 rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2 text-xs font-semibold text-slate-800 transition-colors hover:bg-stone-100 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${isRefreshingPrices ? 'animate-spin' : ''}`} />
+            <span>{isRefreshingPrices ? 'جاري التحديث...' : 'تحديث الأسعار الآن'}</span>
+          </button>
+        </div>
       </section>
 
       {/* Primary Focal Anchor: Market Value vs Out-of-Pocket Capital & Free Shares */}
@@ -520,12 +534,32 @@ function DesktopHoldingRow({
     <tr className="transition-colors hover:bg-stone-50/80">
       <td className="py-4 pr-6 pl-3">
         <div className="font-semibold text-slate-950">{holding.asset.name}</div>
-        <div className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500">
+        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
           <span className="font-mono font-medium text-slate-600 num-ltr">{holding.asset.symbol}</span>
           <span aria-hidden="true">·</span>
           <span>{holding.asset.sector}</span>
           <span aria-hidden="true">·</span>
           <span>الوزن {holding.weightPercent.toFixed(1)}%</span>
+          {holding.asset.zakatStatus && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span
+                className={
+                  holding.asset.zakatStatus === 'company_pays'
+                    ? 'font-medium text-emerald-800'
+                    : holding.asset.zakatStatus === 'investor_pays'
+                    ? 'font-medium text-amber-800'
+                    : 'text-slate-500'
+                }
+              >
+                {holding.asset.zakatStatus === 'company_pays'
+                  ? 'الشركة تدفع الزكاة'
+                  : holding.asset.zakatStatus === 'investor_pays'
+                  ? 'لا تدفع الزكاة'
+                  : 'زكاة غير محددة'}
+              </span>
+            </>
+          )}
         </div>
       </td>
 
@@ -679,6 +713,22 @@ function MobileHoldingRow({
             <span>{holding.asset.sector}</span>
             <span aria-hidden="true">·</span>
             <Money value={holding.asset.currentPrice} currency={holding.asset.currency} />
+            {holding.asset.zakatStatus && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span
+                  className={
+                    holding.asset.zakatStatus === 'company_pays'
+                      ? 'font-medium text-emerald-800'
+                      : 'font-medium text-amber-800'
+                  }
+                >
+                  {holding.asset.zakatStatus === 'company_pays'
+                    ? 'تدفع الزكاة'
+                    : 'لا تدفع الزكاة'}
+                </span>
+              </>
+            )}
           </p>
         </div>
         <div className="shrink-0 text-left">

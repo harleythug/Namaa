@@ -7,6 +7,7 @@ import type {
   PortfolioTransaction,
   StockAsset,
   TransactionType,
+  WatchlistItem,
 } from '../types/portfolio';
 import { POPULAR_STOCKS_CATALOG } from '../data/seedPortfolio';
 import { computeBuySplit, formatSar, formatShares, toSar } from '../utils/portfolioMath';
@@ -18,6 +19,7 @@ interface TransactionModalProps {
   initialType?: TransactionType;
   initialSymbol?: string;
   preferProfits?: boolean;
+  prefillWatchlistItem?: WatchlistItem | null;
   assets: StockAsset[];
   availableProfitPoolSar: number;
   holdingSharesBySymbol: Record<string, number>;
@@ -33,6 +35,7 @@ export function TransactionModal({
   initialType = 'buy',
   initialSymbol,
   preferProfits = false,
+  prefillWatchlistItem = null,
   assets,
   availableProfitPoolSar,
   holdingSharesBySymbol,
@@ -53,6 +56,10 @@ export function TransactionModal({
   const [newMarket, setNewMarket] = useState<MarketType>('TADAWUL');
   const [newCurrency, setNewCurrency] = useState<CurrencyCode>('SAR');
   const [newYield, setNewYield] = useState('4.0');
+  const [newZakatStatus, setNewZakatStatus] = useState<'company_pays' | 'investor_pays' | 'unknown'>('company_pays');
+  const [newZakatNote, setNewZakatNote] = useState('');
+  const [newPurification, setNewPurification] = useState(0);
+  const [newDividendMonths, setNewDividendMonths] = useState<number[]>([]);
 
   // Transaction details
   const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
@@ -64,6 +71,12 @@ export function TransactionModal({
   const [note, setNote] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
 
+  // Bonus & Stock Split state
+  const [bonusInputMode, setBonusInputMode] = useState<'shares' | 'ratio'>('shares');
+  const [bonusRatioNew, setBonusRatioNew] = useState('1');
+  const [bonusRatioPer, setBonusRatioPer] = useState('4');
+  const [splitFactorStr, setSplitFactorStr] = useState('10');
+
   useEffect(() => {
     if (!isOpen) return;
     setTxType(initialType);
@@ -74,22 +87,53 @@ export function TransactionModal({
     setNote('');
     setSharesStr('');
     setDividendAmountStr('');
+    setBonusInputMode('shares');
+    setBonusRatioNew('1');
+    setBonusRatioPer('4');
+    setSplitFactorStr('10');
 
-    const hasExisting = assets.length > 0;
-    const defaultSym =
-      initialSymbol && assets.some((a) => a.symbol === initialSymbol)
-        ? initialSymbol
-        : assets[0]?.symbol ?? '';
-
-    if (hasExisting) {
-      setStockMode('existing');
-      setSelectedSymbol(defaultSym);
-      const asset = assets.find((a) => a.symbol === defaultSym);
-      setPriceStr(asset ? String(asset.currentPrice) : '');
+    // If opened from Watchlist "شراء وإضافة للمحفظة"
+    if (prefillWatchlistItem) {
+      const existing = assets.find(
+        (a) => a.symbol.toUpperCase() === prefillWatchlistItem.symbol.toUpperCase()
+      );
+      if (existing) {
+        setStockMode('existing');
+        setSelectedSymbol(existing.symbol);
+        setPriceStr(String(existing.currentPrice));
+      } else {
+        setStockMode('new');
+        setSelectedSymbol('');
+        setNewSymbol(prefillWatchlistItem.symbol);
+        setNewName(prefillWatchlistItem.name);
+        setNewSector(prefillWatchlistItem.sector);
+        setNewMarket(prefillWatchlistItem.market);
+        setNewCurrency(prefillWatchlistItem.currency);
+        setNewYield(String(prefillWatchlistItem.dividendYieldPercent));
+        setNewZakatStatus(prefillWatchlistItem.zakatStatus ?? 'unknown');
+        setNewZakatNote(prefillWatchlistItem.zakatNote ?? '');
+        setNewPurification(0);
+        setNewDividendMonths([]);
+        setPriceStr(String(prefillWatchlistItem.currentPrice));
+        setLookupFeedback(`تم تحويل ${prefillWatchlistItem.name} من قائمة المتابعة بسعره الحالي.`);
+      }
     } else {
-      setStockMode('new');
-      setSelectedSymbol('');
-      setPriceStr('');
+      const hasExisting = assets.length > 0;
+      const defaultSym =
+        initialSymbol && assets.some((a) => a.symbol === initialSymbol)
+          ? initialSymbol
+          : assets[0]?.symbol ?? '';
+
+      if (hasExisting) {
+        setStockMode('existing');
+        setSelectedSymbol(defaultSym);
+        const asset = assets.find((a) => a.symbol === defaultSym);
+        setPriceStr(asset ? String(asset.currentPrice) : '');
+      } else {
+        setStockMode('new');
+        setSelectedSymbol('');
+        setPriceStr('');
+      }
     }
 
     if (initialType === 'buy' && preferProfits && availableProfitPoolSar > 0) {
@@ -98,7 +142,15 @@ export function TransactionModal({
       setFundingSource('capital');
     }
     setCustomProfitSarStr(availableProfitPoolSar > 0 ? String(availableProfitPoolSar) : '');
-  }, [isOpen, initialType, initialSymbol, preferProfits, assets, availableProfitPoolSar]);
+  }, [
+    isOpen,
+    initialType,
+    initialSymbol,
+    preferProfits,
+    prefillWatchlistItem,
+    assets,
+    availableProfitPoolSar,
+  ]);
 
   const activeAsset = useMemo(() => {
     if (stockMode === 'existing') {
@@ -113,6 +165,15 @@ export function TransactionModal({
   const sharesNum = Number(sharesStr) || 0;
   const priceNum = Number(priceStr) || 0;
   const customProfitNum = Number(customProfitSarStr) || 0;
+  const ownedSelectedShares = holdingSharesBySymbol[selectedSymbol.toUpperCase()] ?? 0;
+  const splitFactorNum = Number(splitFactorStr) || 0;
+  const computedBonusShares = useMemo(() => {
+    if (bonusInputMode === 'shares') return sharesNum;
+    const n = Number(bonusRatioNew) || 0;
+    const per = Number(bonusRatioPer) || 0;
+    if (n <= 0 || per <= 0 || ownedSelectedShares <= 0) return 0;
+    return Math.round(((ownedSelectedShares * n) / per) * 10000) / 10000;
+  }, [bonusInputMode, sharesNum, bonusRatioNew, bonusRatioPer, ownedSelectedShares]);
 
   const buyPreview = useMemo(() => {
     return computeBuySplit({
@@ -149,8 +210,16 @@ export function TransactionModal({
     setNewMarket(item.market);
     setNewCurrency(item.currency);
     setNewYield(String(item.dividendYieldPercent));
+    setNewZakatStatus(item.zakatStatus ?? (item.market === 'TADAWUL' ? 'company_pays' : 'investor_pays'));
+    setNewZakatNote(item.zakatNote ?? '');
+    setNewPurification(item.purificationRatioPercent ?? 0);
+    setNewDividendMonths(item.dividendMonths ?? []);
     setPriceStr(String(item.currentPrice));
-    setLookupFeedback(`تم تعبئة بيانات ${item.name} — يمكنك التحديث من السوق أو الحفظ مباشرة.`);
+    setLookupFeedback(
+      `تم تعبئة بيانات ${item.name} — ${
+        item.zakatStatus === 'company_pays' ? 'الشركة تدفع الزكاة.' : 'الشركة لا تدفع الزكاة.'
+      }`
+    );
   };
 
   const handleSmartLookup = async () => {
@@ -169,11 +238,19 @@ export function TransactionModal({
       setNewMarket(result.market);
       setNewCurrency(result.currency);
       setNewYield(String(result.dividendYieldPercent));
+      setNewZakatStatus(result.zakatStatus);
+      setNewZakatNote(result.zakatNote);
+      setNewPurification(result.purificationRatioPercent ?? 0);
+      setNewDividendMonths(result.dividendMonths ?? []);
       setPriceStr(String(result.currentPrice));
+      const zakatLabel =
+        result.zakatStatus === 'company_pays'
+          ? 'ملاحظة الزكاة: الشركة تدفع الزكاة.'
+          : 'ملاحظة الزكاة: الشركة لا تدفع الزكاة.';
       setLookupFeedback(
         `تم جلب سعر ${result.name} (${result.symbol}): ${result.currentPrice} ${
           result.currency === 'USD' ? '$' : 'ر.س'
-        } من ${result.sourceName}.`
+        } من ${result.sourceName}. ${zakatLabel} ${result.zakatNote}`
       );
     } catch (err) {
       setLookupFeedback(err instanceof Error ? err.message : 'تعذر البحث عن السهم حالياً.');
@@ -212,6 +289,14 @@ export function TransactionModal({
           changePercent: 0,
           dividendYieldPercent: Math.max(0, Number(newYield) || 0),
           priceSource: 'سعر الشراء المدخل',
+          zakatStatus: newZakatStatus,
+          zakatNote:
+            newZakatNote ||
+            (newMarket === 'TADAWUL'
+              ? 'شركة مساهمة سعودية تدفع الزكاة لهيئة الزكاة والضريبة والجمارك.'
+              : 'شركة / صندوق خارج السوق السعودي — الشركة لا تدفع الزكاة.'),
+          purificationRatioPercent: newPurification,
+          dividendMonths: newDividendMonths.length > 0 ? newDividendMonths : undefined,
         };
       }
     } else {
@@ -234,6 +319,53 @@ export function TransactionModal({
           symbol: targetSymbol,
           totalAmountSar: Math.round(amount * 100) / 100,
           note: note.trim() || 'توزيعات أرباح نقدية مضافة لرصيد إعادة الاستثمار',
+        },
+      });
+      onClose();
+      return;
+    }
+
+    if (txType === 'bonus') {
+      if (computedBonusShares <= 0) {
+        setFormError('يرجى إدخال عدد أسهم المنحة أو نسبة المنحة بشكل صحيح.');
+        return;
+      }
+      onSubmit({
+        transaction: {
+          date,
+          type: 'bonus',
+          symbol: targetSymbol,
+          shares: computedBonusShares,
+          pricePerShare: 0,
+          totalAmountSar: 0,
+          note:
+            note.trim() ||
+            (bonusInputMode === 'ratio'
+              ? `أسهم منحة مجانية (${bonusRatioNew} سهم لكل ${bonusRatioPer} أسهم) — تكلفة 0 ر.س`
+              : 'أسهم منحة مجانية من الشركة (تكلفة 0 ر.س دون خصم من رصيد الأرباح)'),
+        },
+      });
+      onClose();
+      return;
+    }
+
+    if (txType === 'split') {
+      if (!Number.isFinite(splitFactorNum) || splitFactorNum <= 0 || splitFactorNum === 1) {
+        setFormError('يرجى إدخال معامل تجزئة صالح أكبر من صفر (مثال: 10 لتجزئة 10:1).');
+        return;
+      }
+      if (ownedSelectedShares <= 0) {
+        setFormError('لا توجد أسهم مملوكة حالياً في هذه الشركة لتطبيق التجزئة عليها.');
+        return;
+      }
+      onSubmit({
+        transaction: {
+          date,
+          type: 'split',
+          symbol: targetSymbol,
+          splitFactor: splitFactorNum,
+          totalAmountSar: 0,
+          note: note.trim() || `تجزئة أسهم الشركة بنسبة ${splitFactorNum}:1 مع بقاء التكلفة كما هي`,
         },
       });
       onClose();
@@ -328,33 +460,40 @@ export function TransactionModal({
 
         <form onSubmit={handleSubmit} className="space-y-5 p-5">
           {/* Operation Type Segmented Tabs */}
-          <div className="grid grid-cols-3 gap-1 rounded-xl bg-stone-100 p-1">
+          <div className="grid grid-cols-2 gap-1 rounded-xl bg-stone-100 p-1 sm:grid-cols-4">
             {(
               [
                 { id: 'buy', label: 'شراء أسهم' },
-                { id: 'dividend', label: 'أرباح وتوزيعات' },
+                { id: 'dividend', label: 'أرباح نقدية' },
+                { id: 'bonus', label: 'منحة / تجزئة' },
                 { id: 'sell', label: 'بيع أسهم' },
               ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => {
-                  setTxType(tab.id);
-                  setFormError(null);
-                  if (tab.id !== 'buy' && assets.length > 0) {
-                    setStockMode('existing');
-                  }
-                }}
-                className={`min-h-[40px] rounded-lg px-2 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-                  txType === tab.id
-                    ? 'bg-white text-slate-950 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
+            ).map((tab) => {
+              const isCorporateTab = tab.id === 'bonus';
+              const isActive = isCorporateTab
+                ? txType === 'bonus' || txType === 'split'
+                : txType === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setTxType(tab.id);
+                    setFormError(null);
+                    if (tab.id !== 'buy' && assets.length > 0) {
+                      setStockMode('existing');
+                    }
+                  }}
+                  className={`min-h-[40px] rounded-lg px-2 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    isActive
+                      ? 'bg-white text-slate-950 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
           </div>
 
           {/* Company Selector / Add New Stock */}
@@ -550,6 +689,215 @@ export function TransactionModal({
                   className="min-h-[44px] w-full rounded-xl border border-stone-200 bg-white px-3.5 text-sm font-mono num-ltr focus:border-[#0F5132] focus:outline-none"
                 />
               </div>
+            </div>
+          ) : txType === 'bonus' || txType === 'split' ? (
+            <div className="space-y-4 rounded-xl border border-stone-200 bg-stone-50/70 p-4">
+              {/* Sub-mode toggle: Bonus Shares vs Stock Split */}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTxType('bonus');
+                    setFormError(null);
+                  }}
+                  className={`min-h-[40px] rounded-xl border px-3 py-2 text-xs font-bold transition-colors ${
+                    txType === 'bonus'
+                      ? 'border-[#0F5132] bg-[#0F5132] text-white'
+                      : 'border-stone-200 bg-white text-slate-700 hover:bg-stone-50'
+                  }`}
+                >
+                  أسهم منحة مجانية
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTxType('split');
+                    setFormError(null);
+                  }}
+                  className={`min-h-[40px] rounded-xl border px-3 py-2 text-xs font-bold transition-colors ${
+                    txType === 'split'
+                      ? 'border-slate-900 bg-slate-900 text-white'
+                      : 'border-stone-200 bg-white text-slate-700 hover:bg-stone-50'
+                  }`}
+                >
+                  تجزئة السهم (Split)
+                </button>
+              </div>
+
+              {txType === 'bonus' ? (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-slate-700">طريقة إدخال أسهم المنحة</span>
+                    <div className="flex items-center gap-1 rounded-lg bg-stone-200/70 p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setBonusInputMode('shares')}
+                        className={`rounded-md px-2.5 py-1 text-[11px] font-semibold ${
+                          bonusInputMode === 'shares' ? 'bg-white text-slate-950' : 'text-slate-600'
+                        }`}
+                      >
+                        عدد مباشر
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setBonusInputMode('ratio')}
+                        className={`rounded-md px-2.5 py-1 text-[11px] font-semibold ${
+                          bonusInputMode === 'ratio' ? 'bg-white text-slate-950' : 'text-slate-600'
+                        }`}
+                      >
+                        نسبة (مثل 1 لكل 4)
+                      </button>
+                    </div>
+                  </div>
+
+                  {bonusInputMode === 'shares' ? (
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div>
+                        <label htmlFor="bonus-shares" className="mb-1 block text-xs font-semibold text-slate-700">
+                          عدد أسهم المنحة المجانية
+                        </label>
+                        <input
+                          id="bonus-shares"
+                          type="number"
+                          step="any"
+                          min="0"
+                          value={sharesStr}
+                          onChange={(e) => setSharesStr(e.target.value)}
+                          placeholder="مثال: 25"
+                          className="min-h-[44px] w-full rounded-xl border border-stone-200 bg-white px-3.5 text-sm font-mono num-ltr"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="tx-date" className="mb-1 block text-xs font-semibold text-slate-700">
+                          تاريخ المنحة
+                        </label>
+                        <input
+                          id="tx-date"
+                          type="date"
+                          value={date}
+                          onChange={(e) => setDate(e.target.value)}
+                          className="min-h-[44px] w-full rounded-xl border border-stone-200 bg-white px-3 text-sm font-mono num-ltr"
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                      <div>
+                        <label htmlFor="bonus-new" className="mb-1 block text-xs font-semibold text-slate-700">
+                          أسهم منحة
+                        </label>
+                        <input
+                          id="bonus-new"
+                          type="number"
+                          step="any"
+                          min="0"
+                          value={bonusRatioNew}
+                          onChange={(e) => setBonusRatioNew(e.target.value)}
+                          className="min-h-[42px] w-full rounded-xl border border-stone-200 bg-white px-3 text-sm font-mono num-ltr"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="bonus-per" className="mb-1 block text-xs font-semibold text-slate-700">
+                          لكل عدد أسهم
+                        </label>
+                        <input
+                          id="bonus-per"
+                          type="number"
+                          step="any"
+                          min="1"
+                          value={bonusRatioPer}
+                          onChange={(e) => setBonusRatioPer(e.target.value)}
+                          className="min-h-[42px] w-full rounded-xl border border-stone-200 bg-white px-3 text-sm font-mono num-ltr"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="tx-date" className="mb-1 block text-xs font-semibold text-slate-700">
+                          التاريخ
+                        </label>
+                        <input
+                          id="tx-date"
+                          type="date"
+                          value={date}
+                          onChange={(e) => setDate(e.target.value)}
+                          className="min-h-[42px] w-full rounded-xl border border-stone-200 bg-white px-3 text-sm font-mono num-ltr"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 px-3.5 py-2.5 text-xs space-y-1 text-emerald-950">
+                    <div className="flex items-center justify-between">
+                      <span>الأسهم المجانية التي ستُضاف (بتكلفة 0 ر.س):</span>
+                      <SharesDisplay shares={computedBonusShares} className="font-bold text-[#0F5132]" />
+                    </div>
+                    <div className="flex items-center justify-between text-slate-700">
+                      <span>إجمالي أسهمك بعد المنحة:</span>
+                      <SharesDisplay shares={ownedSelectedShares + computedBonusShares} className="font-semibold" />
+                    </div>
+                    <p className="text-[11px] text-emerald-900/80 pt-1">
+                      تُضاف المنحة كأسهم مجانية وتخفض متوسط تكلفتك الفعلي دون خصم ريال واحد من مالك الخاص أو رصيد أرباحك النقدية.
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label htmlFor="split-factor" className="mb-1 block text-xs font-semibold text-slate-700">
+                        معامل التجزئة (مثال: 10 لتجزئة 10:1)
+                      </label>
+                      <input
+                        id="split-factor"
+                        type="number"
+                        step="any"
+                        min="0.1"
+                        value={splitFactorStr}
+                        onChange={(e) => setSplitFactorStr(e.target.value)}
+                        className="min-h-[44px] w-full rounded-xl border border-stone-200 bg-white px-3.5 text-sm font-mono num-ltr"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="tx-date" className="mb-1 block text-xs font-semibold text-slate-700">
+                        تاريخ التجزئة
+                      </label>
+                      <input
+                        id="tx-date"
+                        type="date"
+                        value={date}
+                        onChange={(e) => setDate(e.target.value)}
+                        className="min-h-[44px] w-full rounded-xl border border-stone-200 bg-white px-3 text-sm font-mono num-ltr"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[10, 5, 2].map((f) => (
+                      <button
+                        key={f}
+                        type="button"
+                        onClick={() => setSplitFactorStr(String(f))}
+                        className="min-h-[30px] rounded-lg border border-stone-200 bg-white px-2.5 text-xs font-mono font-semibold text-slate-700 hover:border-[#0F5132]"
+                      >
+                        تجزئة {f}:1
+                      </button>
+                    ))}
+                  </div>
+                  <div className="rounded-xl border border-stone-200 bg-white px-3.5 py-2.5 text-xs space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-600">الكمية قبل ← بعد التجزئة:</span>
+                      <span className="font-semibold text-slate-950">
+                        <SharesDisplay shares={ownedSelectedShares} /> ←{' '}
+                        <SharesDisplay
+                          shares={ownedSelectedShares * (splitFactorNum > 0 ? splitFactorNum : 1)}
+                          className="text-[#0F5132]"
+                        />
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500">
+                      تُضرب أسهمك الشخصية وأسهمك المجانية بنفس النسبة مع بقاء تكلفتك المدفوعة ثابتة تماماً.
+                    </p>
+                  </div>
+                </div>
+              )}
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -760,6 +1108,10 @@ export function TransactionModal({
             >
               {txType === 'dividend'
                 ? 'حفظ الأرباح في الرصيد'
+                : txType === 'bonus'
+                ? 'إضافة أسهم المنحة المجانية'
+                : txType === 'split'
+                ? 'تطبيق تجزئة السهم'
                 : txType === 'sell'
                 ? 'تأكيد عملية البيع'
                 : fundingSource === 'profits'

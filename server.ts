@@ -115,19 +115,19 @@ interface LiveQuoteResult {
   longName?: string;
 }
 
-const ARABIC_TO_TICKER_HINTS: Array<{ keywords: string[]; symbol: string; name: string; sector: string; yieldPercent: number }> = [
-  { keywords: ['أرامكو', 'ارامكو', '2222'], symbol: '2222.SR', name: 'أرامكو السعودية', sector: 'الطاقة', yieldPercent: 6.4 },
-  { keywords: ['الراجحي', 'راجحي', '1120'], symbol: '1120.SR', name: 'مصرف الراجحي', sector: 'المصارف', yieldPercent: 3.0 },
-  { keywords: ['الاتصالات', 'اتصالات', 'stc', '7010'], symbol: '7010.SR', name: 'شركة الاتصالات السعودية (stc)', sector: 'الاتصالات', yieldPercent: 5.3 },
-  { keywords: ['الأهلي', 'الاهلي', '1180'], symbol: '1180.SR', name: 'البنك الأهلي السعودي', sector: 'المصارف', yieldPercent: 5.1 },
-  { keywords: ['الإنماء', 'الانماء', '1150'], symbol: '1150.SR', name: 'مصرف الإنماء', sector: 'المصارف', yieldPercent: 3.9 },
-  { keywords: ['سابك', '2010'], symbol: '2010.SR', name: 'سابك', sector: 'المواد الأساسية', yieldPercent: 4.8 },
-  { keywords: ['المراعي', '2280'], symbol: '2280.SR', name: 'المراعي', sector: 'إنتاج الأغذية', yieldPercent: 1.8 },
-  { keywords: ['معادن', '1211'], symbol: '1211.SR', name: 'معادن', sector: 'المواد الأساسية', yieldPercent: 0 },
-  { keywords: ['الكهرباء', '5110'], symbol: '5110.SR', name: 'السعودية للكهرباء', sector: 'المرافق العامة', yieldPercent: 4.2 },
-  { keywords: ['الحبيب', 'سليمان الحبيب', '4013'], symbol: '4013.SR', name: 'سليمان الحبيب', sector: 'الرعاية الصحية', yieldPercent: 1.6 },
-  { keywords: ['أبل', 'ابل', 'apple', 'aapl'], symbol: 'AAPL', name: 'أبل (Apple)', sector: 'التقنية', yieldPercent: 0.45 },
-  { keywords: ['مايكروسوفت', 'microsoft', 'msft'], symbol: 'MSFT', name: 'مايكروسوفت (Microsoft)', sector: 'التقنية', yieldPercent: 0.72 },
+const ARABIC_TO_TICKER_HINTS: Array<{ keywords: string[]; symbol: string; name: string; sector: string; yieldPercent: number; peRatio?: number }> = [
+  { keywords: ['أرامكو', 'ارامكو', '2222'], symbol: '2222.SR', name: 'أرامكو السعودية', sector: 'الطاقة', yieldPercent: 6.4, peRatio: 16.2 },
+  { keywords: ['الراجحي', 'راجحي', '1120'], symbol: '1120.SR', name: 'مصرف الراجحي', sector: 'المصارف', yieldPercent: 3.0, peRatio: 20.5 },
+  { keywords: ['الاتصالات', 'اتصالات', 'stc', '7010'], symbol: '7010.SR', name: 'شركة الاتصالات السعودية (stc)', sector: 'الاتصالات', yieldPercent: 5.3, peRatio: 14.8 },
+  { keywords: ['الأهلي', 'الاهلي', '1180'], symbol: '1180.SR', name: 'البنك الأهلي السعودي', sector: 'المصارف', yieldPercent: 5.1, peRatio: 10.6 },
+  { keywords: ['الإنماء', 'الانماء', '1150'], symbol: '1150.SR', name: 'مصرف الإنماء', sector: 'المصارف', yieldPercent: 3.9, peRatio: 14.1 },
+  { keywords: ['سابك', '2010'], symbol: '2010.SR', name: 'سابك', sector: 'المواد الأساسية', yieldPercent: 4.8, peRatio: 28.4 },
+  { keywords: ['المراعي', '2280'], symbol: '2280.SR', name: 'المراعي', sector: 'إنتاج الأغذية', yieldPercent: 1.8, peRatio: 24.5 },
+  { keywords: ['معادن', '1211'], symbol: '1211.SR', name: 'معادن', sector: 'المواد الأساسية', yieldPercent: 0, peRatio: 31.2 },
+  { keywords: ['الكهرباء', '5110'], symbol: '5110.SR', name: 'السعودية للكهرباء', sector: 'المرافق العامة', yieldPercent: 4.2, peRatio: 18.0 },
+  { keywords: ['الحبيب', 'سليمان الحبيب', '4013'], symbol: '4013.SR', name: 'سليمان الحبيب', sector: 'الرعاية الصحية', yieldPercent: 1.6, peRatio: 42.0 },
+  { keywords: ['أبل', 'ابل', 'apple', 'aapl'], symbol: 'AAPL', name: 'أبل (Apple)', sector: 'التقنية', yieldPercent: 0.45, peRatio: 32.5 },
+  { keywords: ['مايكروسوفت', 'microsoft', 'msft'], symbol: 'MSFT', name: 'مايكروسوفت (Microsoft)', sector: 'التقنية', yieldPercent: 0.72, peRatio: 33.8 },
 ];
 
 async function fetchYahooQuote(
@@ -436,6 +436,15 @@ Return ONLY a valid JSON object inside a \`\`\`json code block:
         const isTadawul = candidateSymbol.endsWith('.SR');
         const quote = await fetchYahooQuote(candidateSymbol, isTadawul ? 'SAR' : 'USD');
         if (quote) {
+          const zakatStatus = isTadawul ? 'company_pays' : 'investor_pays';
+          const zakatNote = isTadawul
+            ? 'شركة مساهمة سعودية مدرجة في تداول — تدفع الزكاة لهيئة الزكاة والضريبة والجمارك سنوياً.'
+            : 'شركة / صندوق خارج السوق السعودي — الشركة لا تدفع الزكاة عن المساهمين، ويلزم المستثمر حساب زكاتها.';
+          const dividendMonths = isTadawul
+            ? hint?.yieldPercent && hint.yieldPercent >= 4
+              ? [3, 6, 9, 12]
+              : [4, 10]
+            : [3, 6, 9, 12];
           res.json({
             symbol: quote.symbol,
             name: hint?.name || quote.longName || quote.symbol,
@@ -445,6 +454,11 @@ Return ONLY a valid JSON object inside a \`\`\`json code block:
             currentPrice: quote.price,
             changePercent: quote.changePercent,
             dividendYieldPercent: hint?.yieldPercent ?? 0,
+            peRatio: hint?.peRatio,
+            zakatStatus,
+            zakatNote,
+            purificationRatioPercent: 0,
+            dividendMonths,
             sourceName: quote.sourceName,
             sources: [{ title: quote.sourceName, uri: quote.sourceUrl }],
           });
@@ -454,9 +468,10 @@ Return ONLY a valid JSON object inside a \`\`\`json code block:
 
       // Fallback to Gemini with Google Search grounding for any other company name
       const ai = getGeminiClient();
-      const prompt = `Search trusted financial sites (Tadawul / Saudi Exchange, Argaam, Yahoo Finance, Google Finance) for the stock matching: "${query}".
+      const prompt = `Search trusted financial sites (Tadawul / Saudi Exchange, Argaam, ZATCA, Yahoo Finance, Google Finance) for the stock matching: "${query}".
 If it is a Saudi company (Tadawul), format symbol with ".SR" suffix (e.g. "2010.SR" for SABIC, "2280.SR" for Almarai) and currency "SAR".
 If it is a US stock/ETF, use its ticker (e.g. "AAPL") and currency "USD".
+Also determine whether the company pays Islamic Zakat on its own (e.g., Saudi joint-stock companies paying Zakat to ZATCA -> "company_pays", foreign/US companies or companies that do not pay Zakat -> "investor_pays") and write a concise Arabic note in "zakatNote" explicitly stating whether the company pays Zakat or does not pay Zakat.
 
 Return ONLY valid JSON inside \`\`\`json:
 {
@@ -468,6 +483,10 @@ Return ONLY valid JSON inside \`\`\`json:
   "currentPrice": 68.5,
   "changePercent": 0.4,
   "dividendYieldPercent": 4.8,
+  "zakatStatus": "company_pays",
+  "zakatNote": "شركة مساهمة سعودية تدفع الزكاة الشرعية لهيئة الزكاة والضريبة والجمارك.",
+  "purificationRatioPercent": 0,
+  "dividendMonths": [4, 10],
   "sourceName": "أرقام / تداول"
 }`;
 
@@ -489,6 +508,11 @@ Return ONLY valid JSON inside \`\`\`json:
         currentPrice?: number;
         changePercent?: number;
         dividendYieldPercent?: number;
+        peRatio?: number;
+        zakatStatus?: string;
+        zakatNote?: string;
+        purificationRatioPercent?: number;
+        dividendMonths?: number[];
         sourceName?: string;
       }>(response.text);
 
@@ -501,11 +525,25 @@ Return ONLY valid JSON inside \`\`\`json:
         return;
       }
 
+      const market = parsed.market === 'US' ? 'US' : 'TADAWUL';
+      const zakatStatus =
+        parsed.zakatStatus === 'company_pays' || parsed.zakatStatus === 'investor_pays'
+          ? parsed.zakatStatus
+          : market === 'TADAWUL'
+          ? 'company_pays'
+          : 'investor_pays';
+      const zakatNote =
+        parsed.zakatNote && parsed.zakatNote.trim().length > 0
+          ? parsed.zakatNote.trim()
+          : zakatStatus === 'company_pays'
+          ? 'الشركة تدفع الزكاة الشرعية وفق نظام هيئة الزكاة والضريبة والجمارك.'
+          : 'الشركة لا تدفع الزكاة نيابةً عن المساهمين — يلزم المستثمر حساب زكاتها.';
+
       res.json({
         symbol: String(parsed.symbol).trim().toUpperCase(),
         name: String(parsed.name || parsed.symbol).trim(),
         sector: String(parsed.sector || 'عام').trim(),
-        market: parsed.market === 'US' ? 'US' : 'TADAWUL',
+        market,
         currency: parsed.currency === 'USD' ? 'USD' : 'SAR',
         currentPrice: Math.round(parsed.currentPrice * 100) / 100,
         changePercent:
@@ -514,8 +552,587 @@ Return ONLY valid JSON inside \`\`\`json:
           typeof parsed.dividendYieldPercent === 'number' && parsed.dividendYieldPercent >= 0
             ? Math.round(parsed.dividendYieldPercent * 100) / 100
             : 0,
+        peRatio:
+          typeof parsed.peRatio === 'number' && Number.isFinite(parsed.peRatio) && parsed.peRatio > 0
+            ? Math.round(parsed.peRatio * 100) / 100
+            : undefined,
+        zakatStatus,
+        zakatNote,
+        purificationRatioPercent:
+          typeof parsed.purificationRatioPercent === 'number' &&
+          parsed.purificationRatioPercent >= 0 &&
+          parsed.purificationRatioPercent <= 100
+            ? Math.round(parsed.purificationRatioPercent * 100) / 100
+            : 0,
+        dividendMonths: Array.isArray(parsed.dividendMonths)
+          ? parsed.dividendMonths
+              .map((m) => Math.trunc(Number(m)))
+              .filter((m) => m >= 1 && m <= 12)
+              .slice(0, 12)
+          : market === 'US'
+          ? [3, 6, 9, 12]
+          : [4, 10],
         sourceName: parsed.sourceName || sources[0]?.title || 'مصدر السوق',
         sources,
+      });
+    } catch (err) {
+      const formatted = formatApiError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  /**
+   * Researches trusted sites to verify whether each company pays Zakat on its own or not,
+   * generates clear Arabic notes for both Zakat-paying and non-Zakat-paying companies,
+   * and returns expected dividend payout months & purification ratio.
+   */
+  app.post('/api/stocks/zakat-research', async (req, res) => {
+    try {
+      const symbolsInput = Array.isArray(req.body?.symbols) ? req.body.symbols : [];
+      if (symbolsInput.length === 0) {
+        res.status(400).json({ error: 'يرجى تمرير قائمة بالأسهم المراد فحص حالة زكاتها.' });
+        return;
+      }
+
+      const sanitized: Array<{
+        symbol: string;
+        name: string;
+        market: 'TADAWUL' | 'US';
+        sector: string;
+      }> = symbolsInput
+        .slice(0, 40)
+        .map((item: Record<string, unknown>) => ({
+          symbol: String(item.symbol ?? '').trim().toUpperCase(),
+          name: String(item.name ?? '').trim(),
+          market: item.market === 'US' ? ('US' as const) : ('TADAWUL' as const),
+          sector: String(item.sector ?? 'عام').trim(),
+        }))
+        .filter((s: { symbol: string }) => s.symbol.length > 0 && s.symbol !== PORTFOLIO_DIVIDEND_SYMBOL);
+
+      if (sanitized.length === 0) {
+        res.status(400).json({ error: 'لا توجد أسهم صالحة للفحص.' });
+        return;
+      }
+
+      const results: Record<
+        string,
+        {
+          symbol: string;
+          zakatStatus: 'company_pays' | 'investor_pays' | 'unknown';
+          zakatNote: string;
+          purificationRatioPercent: number;
+          dividendMonths: number[];
+          dividendYieldPercent?: number;
+        }
+      > = {};
+      let sources: Array<{ title: string; uri: string }> = [];
+
+      if (process.env.GEMINI_API_KEY) {
+        try {
+          const ai = getGeminiClient();
+          const listText = sanitized
+            .map((s) => `- ${s.symbol} | ${s.name} | Market: ${s.market} | Sector: ${s.sector}`)
+            .join('\n');
+
+          const prompt = `Search trusted financial and Islamic finance websites (Saudi Exchange Tadawul saudiexchange.sa, Argaam argaam.com, ZATCA zatca.gov.sa, Al Rajhi Capital / Alinma / Islamicly Shariah lists, company annual financial statements) for EACH of these stocks:
+
+${listText}
+
+For EACH stock determine:
+1. "zakatStatus":
+   - "company_pays" if the company pays Zakat directly (for example Saudi joint-stock companies listed on Tadawul that pay Zakat to ZATCA / هيئة الزكاة والضريبة والجمارك, or REITs/funds whose manager pays Zakat).
+   - "investor_pays" if the company does NOT pay Zakat (for example US/international stocks, foreign ETFs, or companies/funds that do not pay Zakat on behalf of shareholders).
+   - "unknown" only if truly indeterminate.
+2. "zakatNote": A clear, concise 1-sentence Arabic note explicitly stating whether the company pays Zakat (e.g. "الشركة تدفع الزكاة لهيئة الزكاة والضريبة والجمارك وفق قوائمها المالية") OR does NOT pay Zakat (e.g. "الشركة لا تدفع الزكاة نيابةً عن المساهمين، لذا يلزم المستثمر حساب زكاتها بنفسه").
+3. "purificationRatioPercent": Estimated dividend purification percentage (0 if fully Shariah-pure like Al Rajhi/Alinma/Aramco, or a small percentage like 0.5-3 if mixed revenue applies).
+4. "dividendMonths": Array of typical calendar payout months (1-12) based on historical dividends (e.g. [3, 6, 9, 12] for quarterly, [4, 10] for semi-annual, [] if no dividends).
+5. "dividendYieldPercent": Latest approximate annual dividend yield %.
+
+Return ONLY valid JSON inside \`\`\`json:
+{
+  "results": {
+    "SYMBOL_EXACT": {
+      "zakatStatus": "company_pays",
+      "zakatNote": "الشركة تدفع الزكاة...",
+      "purificationRatioPercent": 0,
+      "dividendMonths": [3, 6, 9, 12],
+      "dividendYieldPercent": 5.2
+    }
+  }
+}`;
+
+          const response = await ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: prompt,
+            config: {
+              tools: [{ googleSearch: {} }],
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            },
+          });
+
+          sources = extractGroundedSources(response);
+          const parsed = extractJsonFromText<{
+            results?: Record<
+              string,
+              {
+                zakatStatus?: string;
+                zakatNote?: string;
+                purificationRatioPercent?: number;
+                dividendMonths?: number[];
+                dividendYieldPercent?: number;
+              }
+            >;
+          }>(response.text);
+
+          if (parsed?.results) {
+            for (const item of sanitized) {
+              const entry =
+                parsed.results[item.symbol] ??
+                parsed.results[item.symbol.replace('.SR', '')];
+              if (entry) {
+                const status =
+                  entry.zakatStatus === 'company_pays' ||
+                  entry.zakatStatus === 'investor_pays' ||
+                  entry.zakatStatus === 'unknown'
+                    ? entry.zakatStatus
+                    : item.market === 'TADAWUL'
+                    ? 'company_pays'
+                    : 'investor_pays';
+                results[item.symbol] = {
+                  symbol: item.symbol,
+                  zakatStatus: status,
+                  zakatNote:
+                    typeof entry.zakatNote === 'string' && entry.zakatNote.trim().length > 0
+                      ? entry.zakatNote.trim()
+                      : status === 'company_pays'
+                      ? 'الشركة تدفع الزكاة الشرعية لهيئة الزكاة والضريبة والجمارك.'
+                      : 'الشركة لا تدفع الزكاة نيابةً عن المساهمين — يلزم المستثمر حسابها.',
+                  purificationRatioPercent:
+                    typeof entry.purificationRatioPercent === 'number' &&
+                    Number.isFinite(entry.purificationRatioPercent) &&
+                    entry.purificationRatioPercent >= 0
+                      ? Math.min(100, Math.round(entry.purificationRatioPercent * 100) / 100)
+                      : 0,
+                  dividendMonths: Array.isArray(entry.dividendMonths)
+                    ? entry.dividendMonths
+                        .map((m) => Math.trunc(Number(m)))
+                        .filter((m) => m >= 1 && m <= 12)
+                        .slice(0, 12)
+                    : item.market === 'US'
+                    ? [3, 6, 9, 12]
+                    : [4, 10],
+                  dividendYieldPercent:
+                    typeof entry.dividendYieldPercent === 'number' &&
+                    Number.isFinite(entry.dividendYieldPercent) &&
+                    entry.dividendYieldPercent >= 0
+                      ? Math.round(entry.dividendYieldPercent * 100) / 100
+                      : undefined,
+                };
+              }
+            }
+          }
+        } catch {
+          // Gracefully fall through to deterministic baseline below for any unmapped symbols
+        }
+      }
+
+      // Guarantee every requested stock has an explicit, accurate Zakat status & note
+      for (const item of sanitized) {
+        if (!results[item.symbol]) {
+          const isSaudi = item.market === 'TADAWUL' || item.symbol.endsWith('.SR');
+          results[item.symbol] = {
+            symbol: item.symbol,
+            zakatStatus: isSaudi ? 'company_pays' : 'investor_pays',
+            zakatNote: isSaudi
+              ? 'شركة مساهمة سعودية مدرجة في تداول — تدفع الزكاة لهيئة الزكاة والضريبة والجمارك.'
+              : 'شركة / صندوق خارج السوق السعودي — الشركة لا تدفع الزكاة ويلزم المستثمر إخراجها بنفسه.',
+            purificationRatioPercent: 0,
+            dividendMonths: isSaudi ? [4, 10] : [3, 6, 9, 12],
+          };
+        }
+      }
+
+      if (sources.length === 0) {
+        sources = [
+          { title: 'هيئة الزكاة والضريبة والجمارك (ZATCA)', uri: 'https://zatca.gov.sa/' },
+          { title: 'تداول السعودية (Saudi Exchange)', uri: 'https://www.saudiexchange.sa/' },
+        ];
+      }
+
+      res.json({
+        results,
+        sources: sources.slice(0, 6),
+        checkedAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      const formatted = formatApiError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  /**
+   * Grounded official company events & announcements strictly for the investor's held stocks
+   * (dividends, financial results, bonus/splits, Zakat/Shariah updates — zero day-trading chatter).
+   */
+  app.post('/api/stocks/events', async (req, res) => {
+    try {
+      const symbolsInput = Array.isArray(req.body?.symbols) ? req.body.symbols : [];
+      if (symbolsInput.length === 0) {
+        res.status(400).json({ error: 'لا توجد شركات في المحفظة لجلب إعلاناتها.' });
+        return;
+      }
+
+      const sanitized: Array<{ symbol: string; name: string; market: 'TADAWUL' | 'US' }> = symbolsInput
+        .slice(0, 15)
+        .map((item: Record<string, unknown>) => ({
+          symbol: String(item.symbol ?? '').trim().toUpperCase(),
+          name: String(item.name ?? '').trim(),
+          market: item.market === 'US' ? ('US' as const) : ('TADAWUL' as const),
+        }))
+        .filter((s: { symbol: string }) => s.symbol.length > 0 && s.symbol !== PORTFOLIO_DIVIDEND_SYMBOL);
+
+      if (sanitized.length === 0) {
+        res.status(400).json({ error: 'لا توجد رموز شركات صالحة.' });
+        return;
+      }
+
+      const stockList = sanitized.map((s) => `- ${s.symbol} | ${s.name} (${s.market})`).join('\n');
+      const prompt = `Search official financial portals (Saudi Exchange Tadawul saudiexchange.sa, Argaam argaam.com, company IR, SEC/Yahoo Finance) for the latest official LONG-TERM INVESTOR announcements for ONLY these portfolio companies:
+
+${stockList}
+
+Focus strictly on:
+- "dividend": Cash dividend announcements, ex-dividend dates, payout amounts
+- "earnings": Quarterly or annual financial results / net profit growth
+- "corporate_action": Bonus shares (أسهم منحة), capital increases, stock splits, AGM dates
+- "zakat": Zakat / Shariah compliance or purification updates if announced
+
+Exclude day-trading noise, technical chart chatter, or price speculation.
+Return between 4 and 10 verified recent announcements in clean Arabic, sorted newest first, inside a \`\`\`json block:
+{
+  "events": [
+    {
+      "id": "evt-1",
+      "symbol": "2222.SR",
+      "companyName": "أرامكو السعودية",
+      "category": "dividend",
+      "title": "توزيع أرباح نقدية عن الربع...",
+      "summary": "ملخص واضح ومختصر من جملة أو جملتين بأهم الأرقام للمستثمر طويل المدى.",
+      "date": "2026-03-15",
+      "sourceName": "تداول السعودية / أرقام",
+      "sourceUrl": "https://www.saudiexchange.sa/"
+    }
+  ]
+}`;
+
+      type ParsedEventsPayload = {
+        events?: Array<{
+          id?: string;
+          symbol?: string;
+          companyName?: string;
+          category?: string;
+          title?: string;
+          summary?: string;
+          date?: string;
+          sourceName?: string;
+          sourceUrl?: string;
+        }>;
+      };
+      let sources: Array<{ title: string; uri: string }> = [];
+      let parsed: ParsedEventsPayload | null = null;
+
+      if (process.env.GEMINI_API_KEY) {
+        const ai = getGeminiClient();
+        for (const modelName of ['gemini-4-hydrogen', 'gemini-2.5-flash']) {
+          try {
+            const response = await ai.models.generateContent({
+              model: modelName,
+              contents: prompt,
+              config: {
+                tools: [{ googleSearch: {} }],
+                ...(modelName === 'gemini-4-hydrogen'
+                  ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                  : {}),
+              },
+            });
+            sources = extractGroundedSources(response);
+            parsed = extractJsonFromText<ParsedEventsPayload>(response.text);
+            if (parsed?.events && parsed.events.length > 0) {
+              break;
+            }
+          } catch {
+            // Try next fallback model / live feed cleanly
+          }
+        }
+      }
+
+      const allowedCategories = new Set(['dividend', 'earnings', 'corporate_action', 'zakat']);
+      let events = (parsed?.events ?? [])
+        .map((ev, idx) => {
+          const title = String(ev.title ?? '').trim();
+          const summary = String(ev.summary ?? '').trim();
+          if (!title || !summary) return null;
+          const rawCategory = String(ev.category ?? 'earnings');
+          const category = allowedCategories.has(rawCategory) ? rawCategory : 'earnings';
+          const matchedStock = sanitized.find(
+            (s) =>
+              s.symbol === String(ev.symbol ?? '').trim().toUpperCase() ||
+              s.symbol.replace('.SR', '') === String(ev.symbol ?? '').trim().toUpperCase()
+          );
+          return {
+            id: String(ev.id || `evt-${Date.now()}-${idx}`),
+            symbol: matchedStock?.symbol || String(ev.symbol ?? sanitized[0].symbol).toUpperCase(),
+            companyName: String(ev.companyName || matchedStock?.name || ev.symbol || 'شركة بالمحفظة').trim(),
+            category: category as 'dividend' | 'earnings' | 'corporate_action' | 'zakat',
+            title,
+            summary,
+            date: String(ev.date || new Date().toISOString().slice(0, 10)).trim(),
+            sourceName: String(ev.sourceName || sources[0]?.title || 'تداول السعودية / أرقام').trim(),
+            sourceUrl:
+              typeof ev.sourceUrl === 'string' && ev.sourceUrl.startsWith('http')
+                ? ev.sourceUrl
+                : sources[0]?.uri,
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null)
+        .slice(0, 12);
+
+      // Resilient Fallback: Direct Yahoo Finance live headlines RSS for the user's exact symbols
+      if (events.length === 0) {
+        const rssEvents: typeof events = [];
+        const symsParam = sanitized.slice(0, 8).map((s) => encodeURIComponent(s.symbol)).join(',');
+        try {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 7000);
+          const rssRes = await fetch(
+            `https://feeds.finance.yahoo.com/rss/2.0/headline?s=${symsParam}&region=US&lang=en-US`,
+            {
+              headers: { 'User-Agent': 'Mozilla/5.0 (compatible; NamaaPortfolio/1.0)' },
+              signal: controller.signal,
+            }
+          );
+          clearTimeout(timer);
+          if (rssRes.ok) {
+            const xml = await rssRes.text();
+            const itemMatches = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/gi)].slice(0, 8);
+            itemMatches.forEach((m, idx) => {
+              const block = m[1];
+              const rawTitle = (block.match(/<title>([\s\S]*?)<\/title>/i)?.[1] ?? '')
+                .replace(/<!\[CDATA\[|\]\]>/g, '')
+                .trim();
+              const rawLink = (block.match(/<link>([\s\S]*?)<\/link>/i)?.[1] ?? '').trim();
+              const rawPub = (block.match(/<pubDate>([\s\S]*?)<\/pubDate>/i)?.[1] ?? '').trim();
+              if (!rawTitle) return;
+              const matched = sanitized.find(
+                (s) =>
+                  rawTitle.toLowerCase().includes(s.symbol.replace('.SR', '').toLowerCase()) ||
+                  rawTitle.toLowerCase().includes(s.name.toLowerCase())
+              ) ?? sanitized[idx % sanitized.length];
+              const lowerTitle = rawTitle.toLowerCase();
+              const category: 'dividend' | 'earnings' | 'corporate_action' | 'zakat' =
+                lowerTitle.includes('dividend')
+                  ? 'dividend'
+                  : lowerTitle.includes('split') || lowerTitle.includes('bonus')
+                  ? 'corporate_action'
+                  : 'earnings';
+              const parsedDate = rawPub ? new Date(rawPub) : new Date();
+              const isoDate = Number.isNaN(parsedDate.getTime())
+                ? new Date().toISOString().slice(0, 10)
+                : parsedDate.toISOString().slice(0, 10);
+              rssEvents.push({
+                id: `rss-${idx}-${Date.now()}`,
+                symbol: matched.symbol,
+                companyName: matched.name,
+                category,
+                title: rawTitle,
+                summary: `خبر مالي مباشر مرتبط بسهم ${matched.name} (${matched.symbol}) عبر Yahoo Finance.`,
+                date: isoDate,
+                sourceName: 'Yahoo Finance',
+                sourceUrl: rawLink || `https://finance.yahoo.com/quote/${encodeURIComponent(matched.symbol)}`,
+              });
+            });
+          }
+        } catch {
+          // Handled below with official Saudi Exchange / Argaam company links
+        }
+
+        if (rssEvents.length > 0) {
+          events = rssEvents;
+          sources = [{ title: 'Yahoo Finance News', uri: 'https://finance.yahoo.com/' }];
+        } else {
+          // Direct official Tadawul / Yahoo IR links for each held company (zero 429!)
+          events = sanitized.slice(0, 6).map((s, idx) => {
+            const isTadawul = s.market === 'TADAWUL' || s.symbol.endsWith('.SR');
+            const code = s.symbol.replace('.SR', '');
+            const officialUrl = isTadawul
+              ? `https://www.saudiexchange.sa/wps/portal/saudiexchange/hidden/company-profile-main/!ut/p/z1/04_Sj9CPykssy0xPLMnMz0vMAfIjo8ziTR3NDIw8LAz83d2MXA0C3SydAl1c3Q0NvE30w8EKvI3d3Q0MPQ38DAz9g1w8jA0CjR0dTQ3dQ8w9DQ2MvQ30o9Jz8pOA9oR45mXn56QW6Uel5eQBADx8h48!/dz/d5/L2dBISEvZ0FBIS9nQSEh/?companySymbol=${code}`
+              : `https://finance.yahoo.com/quote/${encodeURIComponent(s.symbol)}`;
+            return {
+              id: `portal-${idx}-${code}`,
+              symbol: s.symbol,
+              companyName: s.name,
+              category: 'dividend' as const,
+              title: `صفحة الإعلانات والتوزيعات الرسمية لشركة ${s.name}`,
+              summary: isTadawul
+                ? `تابع أحدث إعلانات النتائج المالية وتوزيعات الأرباح والمنح لسهم ${s.name} (${code}) مباشرة من صفحة الشركة الرسمية في تداول السعودية.`
+                : `تابع أحدث الإفصاحات والنتائج المالية وتوزيعات سهم ${s.name} (${s.symbol}) مباشرة عبر Yahoo Finance.`,
+              date: new Date().toISOString().slice(0, 10),
+              sourceName: isTadawul ? 'تداول السعودية (Saudi Exchange)' : 'Yahoo Finance',
+              sourceUrl: officialUrl,
+            };
+          });
+          sources = [
+            { title: 'تداول السعودية (Saudi Exchange)', uri: 'https://www.saudiexchange.sa/' },
+            { title: 'أرقام (Argaam)', uri: 'https://www.argaam.com/' },
+          ];
+        }
+      }
+
+      res.json({
+        events,
+        sources: sources.slice(0, 6),
+        fetchedAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      const formatted = formatApiError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  /**
+   * Fetches real 1-year weekly Saudi market benchmark data:
+   * - Fetches live ^TASI.SR index points from Yahoo Finance
+   * - If ^TASI.SR has < 5 historical candles on Yahoo, fetches 52-week iShares MSCI Saudi Arabia (KSA)
+   *   weekly closes to build an accurate 1-year Saudi market performance curve alongside live TASI points.
+   */
+  app.get('/api/market/tasi', async (_req, res) => {
+    try {
+      const fetchChart = async (sym: string) => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 8000);
+        try {
+          const response = await fetch(
+            `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?interval=1wk&range=1y`,
+            {
+              headers: {
+                'User-Agent': 'Mozilla/5.0 (compatible; NamaaPortfolio/1.0)',
+                Accept: 'application/json',
+              },
+              signal: controller.signal,
+            }
+          );
+          if (!response.ok) return null;
+          const data = (await response.json()) as {
+            chart?: {
+              result?: Array<{
+                meta?: { regularMarketPrice?: number };
+                timestamp?: number[];
+                indicators?: { quote?: Array<{ close?: Array<number | null> }> };
+              }>;
+            };
+          };
+          const result = data?.chart?.result?.[0];
+          const timestamps = result?.timestamp ?? [];
+          const closes = result?.indicators?.quote?.[0]?.close ?? [];
+          const points: Array<{ date: string; close: number }> = [];
+          for (let i = 0; i < timestamps.length; i++) {
+            const c = closes[i];
+            if (typeof c === 'number' && Number.isFinite(c) && c > 0) {
+              points.push({
+                date: new Date(timestamps[i] * 1000).toISOString().slice(0, 10),
+                close: Math.round(c * 100) / 100,
+              });
+            }
+          }
+          return {
+            currentPrice: result?.meta?.regularMarketPrice ?? points[points.length - 1]?.close ?? null,
+            points,
+          };
+        } catch {
+          return null;
+        } finally {
+          clearTimeout(timer);
+        }
+      };
+
+      const [tasiChart, ksaChart] = await Promise.all([
+        fetchChart('^TASI.SR'),
+        fetchChart('KSA'),
+      ]);
+
+      const useDirectTasiHistory = tasiChart && tasiChart.points.length >= 5;
+      const seriesSource = useDirectTasiHistory ? tasiChart : ksaChart ?? tasiChart;
+
+      if (!seriesSource || seriesSource.points.length === 0) {
+        res.status(502).json({ error: 'تعذر جلب بيانات مؤشر السوق السعودي من المصادر حالياً.' });
+        return;
+      }
+
+      const baseClose = seriesSource.points[0].close;
+      const latestSeriesClose =
+        seriesSource.currentPrice ?? seriesSource.points[seriesSource.points.length - 1].close;
+
+      const points = seriesSource.points.map((p) => ({
+        date: p.date,
+        close: p.close,
+        indexedPercent: Math.round(((p.close - baseClose) / baseClose) * 10000) / 100,
+      }));
+      const oneYearChangePercent =
+        Math.round(((latestSeriesClose - baseClose) / baseClose) * 10000) / 100;
+
+      const liveTasiLevel = tasiChart?.currentPrice ?? latestSeriesClose;
+
+      res.json({
+        symbol: useDirectTasiHistory ? '^TASI.SR' : '^TASI.SR / KSA',
+        name: useDirectTasiHistory
+          ? 'مؤشر السوق السعودي الرئيسي (تاسي)'
+          : 'مؤشر السوق السعودي (تاسي · منحنى MSCI Saudi Arabia)',
+        currentValue: Math.round(liveTasiLevel * 100) / 100,
+        oneYearChangePercent,
+        points,
+        sourceName: useDirectTasiHistory
+          ? 'Yahoo Finance (تداول السعودية)'
+          : 'Yahoo Finance (^TASI.SR + MSCI Saudi Arabia KSA)',
+        sourceUrl: 'https://finance.yahoo.com/quote/%5ETASI.SR',
+        fetchedAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      const formatted = formatApiError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  /**
+   * AI rationale for the no-sell profit-funded rebalancing plan.
+   */
+  app.post('/api/ai/rebalance', async (req, res) => {
+    try {
+      const { budgetSar, strategy, totalMarketValueSar, freePortfolioPercent, recommendations } =
+        req.body ?? {};
+      if (!Array.isArray(recommendations) || recommendations.length === 0) {
+        res.status(400).json({ error: 'لا توجد توزيعات مقترحة لتحليلها حالياً.' });
+        return;
+      }
+
+      const ai = getGeminiClient();
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: `خطة إعادة التوازن المقترحة باستخدام الأرباح النقدية فقط (بدون بيع أي سهم):
+- ميزانية الأرباح المتاحة: ${budgetSar} ر.س
+- الاستراتيجية المختارة: ${strategy}
+- القيمة السوقية للمحفظة: ${totalMarketValueSar} ر.س (نسبة الأسهم المجانية ${freePortfolioPercent}%)
+- الأسهم المقترح شراؤها مجاناً من الأرباح:
+${JSON.stringify(recommendations, null, 2)}`,
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          systemInstruction: `أنت مستشار استثمار طويل المدى. اشرح في 3 نقاط عربية مختصرة وواضحة لماذا تُعد خطة إعادة التوازن المقترحة بالأرباح (بدون بيع) مفيدة للمستثمر من حيث: (1) تقليل التركّز، (2) تنمية الأسهم المجانية بتكلفة صفرية، (3) تعزيز التوزيعات المستقبلية. لا تقترح أبداً مضاربة أو بيعاً قصير الأجل.`,
+        },
+      });
+
+      res.json({
+        answer: response.text?.trim() || 'خطة إعادة التوازن بالأرباح تعزز التنويع وتزيد أسهمك المجانية دون بيع.',
+        sources: [],
+        generatedAt: new Date().toISOString(),
       });
     } catch (err) {
       const formatted = formatApiError(err);

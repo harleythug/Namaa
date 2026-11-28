@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="أيقونة تطبيق نماء">
+  <defs>
+    <linearGradient id="namaaBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#14633E" />
+      <stop offset="55%" stop-color="#0F5132" />
+      <stop offset="100%" stop-color="#0A3A24" />
+    </linearGradient>
+    <linearGradient id="mintAccent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#A7F3D0" />
+      <stop offset="100%" stop-color="#34D399" />
+    </linearGradient>
+  </defs>
+
+  <!-- Full-bleed deep Saudi emerald background with rounded square corners -->
+  <rect width="512" height="512" rx="112" fill="url(#namaaBg)" />
+
+  <!-- Subtle architectural inner hairline frame -->
+  <rect x="24" y="24" width="464" height="464" rx="92" fill="none" stroke="#FFFFFF" stroke-opacity="0.1" stroke-width="2" />
+
+  <!-- Baseline rule -->
+  <rect x="108" y="374" width="296" height="10" rx="5" fill="#F6F6F3" fill-opacity="0.28" />
+
+  <!-- Bar 1: Initial Capital Foundation -->
+  <rect x="122" y="274" width="68" height="84" rx="18" fill="#F6F6F3" fill-opacity="0.72" />
+
+  <!-- Bar 2: Compounding Dividends -->
+  <rect x="222" y="216" width="68" height="142" rx="18" fill="#F6F6F3" fill-opacity="0.92" />
+
+  <!-- Bar 3: Free Profit-Funded Shares Pillar -->
+  <rect x="322" y="152" width="68" height="206" rx="18" fill="#F6F6F3" />
+  <!-- Mint emerald cap symbolizing 0-cost free shares -->
+  <rect x="322" y="152" width="68" height="62" rx="18" fill="url(#mintAccent)" />
+
+  <!-- Graceful upward botanical growth leaf & curve -->
+  <path
+    d="M144 218 C186 154 252 122 332 108"
+    fill="none"
+    stroke="url(#mintAccent)"
+    stroke-width="14"
+    stroke-linecap="round"
+  />
+  <path
+    d="M366 98 C354 134 328 152 296 148 C306 116 332 98 366 98 Z"
+    fill="url(#mintAccent)"
+  />
+</svg>
