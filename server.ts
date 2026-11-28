@@ -931,16 +931,13 @@ Return between 4 and 10 verified recent announcements in clean Arabic, sorted ne
 
       if (process.env.GEMINI_API_KEY) {
         const ai = getGeminiClient();
-        for (const modelName of ['gemini-4-hydrogen', 'gemini-2.5-flash']) {
+        for (const modelName of ['gemini-2.5-flash', 'gemini-3.1-flash-lite', 'gemini-4-hydrogen']) {
           try {
             const response = await ai.models.generateContent({
               model: modelName,
               contents: prompt,
               config: {
                 tools: [{ googleSearch: {} }],
-                ...(modelName === 'gemini-4-hydrogen'
-                  ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-                  : {}),
               },
             });
             sources = extractGroundedSources(response);
@@ -1190,6 +1187,44 @@ Return between 4 and 10 verified recent announcements in clean Arabic, sorted ne
     }
   });
 
+  const advisorFlashModels = ['gemini-2.5-flash', 'gemini-3.1-flash-lite', 'gemini-4-hydrogen'] as const;
+  const runAdvisorWithFlashFallback = async (
+    ai: GoogleGenAI,
+    contents: string,
+    systemInstruction: string,
+    useGoogleSearch = false
+  ) => {
+    const attempts: Array<{ model: string; withSearch: boolean }> = [
+      { model: advisorFlashModels[0], withSearch: useGoogleSearch },
+      ...(useGoogleSearch ? [{ model: advisorFlashModels[0], withSearch: false }] : []),
+      ...advisorFlashModels.slice(1).map((model) => ({ model, withSearch: false })),
+    ];
+    let lastError: unknown;
+    for (let i = 0; i < attempts.length; i += 1) {
+      const attempt = attempts[i];
+      try {
+        return await ai.models.generateContent({
+          model: attempt.model,
+          contents,
+          config: {
+            ...(attempt.withSearch ? { tools: [{ googleSearch: {} }] } : {}),
+            systemInstruction,
+          },
+        });
+      } catch (err) {
+        lastError = err;
+        const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+        const isAuthErr =
+          msg.includes('api_key_invalid') || msg.includes('permission_denied') || msg.includes('403');
+        if (!isAuthErr && i < attempts.length - 1) {
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw lastError;
+  };
+
   /**
    * AI rationale for the no-sell profit-funded rebalancing plan.
    */
@@ -1203,19 +1238,16 @@ Return between 4 and 10 verified recent announcements in clean Arabic, sorted ne
       }
 
       const ai = getGeminiClient();
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: `خطة إعادة التوازن المقترحة باستخدام الأرباح النقدية فقط (بدون بيع أي سهم):
+      const response = await runAdvisorWithFlashFallback(
+        ai,
+        `خطة إعادة التوازن المقترحة باستخدام الأرباح النقدية فقط (بدون بيع أي سهم):
 - ميزانية الأرباح المتاحة: ${budgetSar} ر.س
 - الاستراتيجية المختارة: ${strategy}
 - القيمة السوقية للمحفظة: ${totalMarketValueSar} ر.س (نسبة الأسهم المجانية ${freePortfolioPercent}%)
 - الأسهم المقترح شراؤها مجاناً من الأرباح:
 ${JSON.stringify(recommendations, null, 2)}`,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          systemInstruction: `أنت مستشار استثمار طويل المدى. اشرح في 3 نقاط عربية مختصرة وواضحة لماذا تُعد خطة إعادة التوازن المقترحة بالأرباح (بدون بيع) مفيدة للمستثمر من حيث: (1) تقليل التركّز، (2) تنمية الأسهم المجانية بتكلفة صفرية، (3) تعزيز التوزيعات المستقبلية. لا تقترح أبداً مضاربة أو بيعاً قصير الأجل.`,
-        },
-      });
+        `أنت مستشار استثمار طويل المدى. اشرح في 3 نقاط عربية مختصرة وواضحة لماذا تُعد خطة إعادة التوازن المقترحة بالأرباح (بدون بيع) مفيدة للمستثمر من حيث: (1) تقليل التركّز، (2) تنمية الأسهم المجانية بتكلفة صفرية، (3) تعزيز التوزيعات المستقبلية. لا تقترح أبداً مضاربة أو بيعاً قصير الأجل.`
+      );
 
       res.json({
         answer: response.text?.trim() || 'خطة إعادة التوازن بالأرباح تعزز التنويع وتزيد أسهمك المجانية دون بيع.',
@@ -1242,25 +1274,22 @@ ${JSON.stringify(recommendations, null, 2)}`,
       }
 
       const ai = getGeminiClient();
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: `بيانات محفظة المستثمر الحالية (بالريال السعودي):
+      const response = await runAdvisorWithFlashFallback(
+        ai,
+        `بيانات محفظة المستثمر الحالية (بالريال السعودي):
 ${JSON.stringify(portfolioContext, null, 2)}
 
 سؤال المستثمر:
 ${question}`,
-        config: {
-          tools: [{ googleSearch: {} }],
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
-          systemInstruction: `أنت مستشار استثماري ذكي متخصص حصراً في "الاستثمار طويل المدى" وتنمية التوزيعات النقدية والأثر التراكمي (وليس المضاربة اليومية أبداً).
+        `أنت مستشار استثماري ذكي متخصص حصراً في "الاستثمار طويل المدى" وتنمية التوزيعات النقدية والأثر التراكمي (وليس المضاربة اليومية أبداً).
 قواعد إجابتك الصارمة:
 1. تحدث باللغة العربية الواضحة والمهنية والهادئة والمباشرة.
 2. لا تقدم أبداً توصيات مضاربة سريعة أو نقاط دخول/خروج لحظية أو تداول يومي. ركّز دائماً على التنوع القطاعي، جودة الشركات، استدامة التوزيعات، واستراتيجية إعادة استثمار الأرباح لامتلاك "أسهم مجانية" بتكلفة صفرية من المال الشخصي.
 3. استخدم أرقام محفظة المستثمر الحقيقية المرفقة في الإجابة (التكلفة الفعلية من ماله الخاص مقابل القيمة السوقية، نسبة الأسهم المجانية، ورصيد الأرباح المتاح).
 4. نظم الإجابة بعناوين قصيرة ونقاط عملية مختصرة (3 إلى 5 فقرات مركزة دون إطالة مملة).
 5. اختم دائماً بتنبيه مقتضب بأن هذا تحليل استثماري إرشادي لا يغني عن قرار المستثمر الشخصي.`,
-        },
-      });
+        true
+      );
 
       const sources = extractGroundedSources(response);
 

@@ -95,3 +95,28 @@ test('frontend src calls /api/gemini and never references GEMINI_API_KEY or @goo
     );
   }
 });
+
+test('Smart Advisor handlers use gemini-2.5-flash as primary model without incompatible thinkingLevel', () => {
+  const geminiFnPath = path.resolve(process.cwd(), 'functions', 'api', 'gemini.ts');
+  const geminiSource = fs.readFileSync(geminiFnPath, 'utf8');
+
+  assert.equal(geminiSource.includes("const ADVISOR_PRIMARY_MODEL = 'gemini-2.5-flash'"), true);
+
+  const helperStart = geminiSource.indexOf('async function generateAdvisorContent(');
+  const pricesStart = geminiSource.indexOf('async function handlePrices(');
+  assert.ok(helperStart !== -1 && pricesStart !== -1);
+
+  const advisorSection = geminiSource.slice(helperStart, pricesStart);
+  assert.equal(advisorSection.includes('generateAdvisorContent('), true);
+  assert.equal(advisorSection.includes('thinkingLevel'), false);
+
+  const serverPath = path.resolve(process.cwd(), 'server.ts');
+  const serverSource = fs.readFileSync(serverPath, 'utf8');
+  const legacyHelperStart = serverSource.indexOf("const advisorFlashModels = ['gemini-2.5-flash'");
+  const legacyStatementsStart = serverSource.indexOf("app.post('/api/statements/parse'");
+  assert.ok(legacyHelperStart !== -1 && legacyStatementsStart !== -1);
+  const legacyAdvisorBody = serverSource.slice(legacyHelperStart, legacyStatementsStart);
+  assert.equal(legacyAdvisorBody.includes('runAdvisorWithFlashFallback('), true);
+  assert.equal(legacyAdvisorBody.includes('thinkingLevel'), false);
+});
+
