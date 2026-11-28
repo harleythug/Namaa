@@ -6,6 +6,7 @@ import {
   Plus,
   Scale,
   Sparkles,
+  Trash2,
 } from 'lucide-react';
 import {
   createUserWithEmailAndPassword,
@@ -36,7 +37,11 @@ import {
 import { calculatePortfolioSummary } from './utils/portfolioMath';
 import { refreshLivePrices, researchPortfolioZakat } from './services/api';
 import { auth, googleProvider } from './firebase';
-import { loadCloudPortfolio, saveCloudPortfolio } from './services/cloudSync';
+import {
+  deleteCloudPortfolio,
+  loadCloudPortfolio,
+  saveCloudPortfolio,
+} from './services/cloudSync';
 import { OverviewView } from './components/OverviewView';
 import { AnalyticsView } from './components/AnalyticsView';
 import { ZakatView } from './components/ZakatView';
@@ -47,10 +52,16 @@ import { StatementImportModal } from './components/StatementImportModal';
 import { InvestorReportModal } from './components/InvestorReportModal';
 import { AccountSyncControl, type CloudSyncState } from './components/AccountSyncControl';
 import { AuthModal } from './components/AuthModal';
+import { DeleteDataModal } from './components/DeleteDataModal';
 import { Money } from './components/Formatters';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { mapFirebaseAuthError } from './utils/authValidation';
+import {
+  applyDeleteScope,
+  removeStockFromPortfolio,
+  type DeleteDataScope,
+} from './utils/portfolioDeletion';
 
 const STORAGE_KEY = 'namaa_investment_portfolio_v1';
 const ZAKAT_SETTINGS_KEY = 'namaa_zakat_settings_v1';
@@ -199,8 +210,21 @@ export default function App() {
   }>({ open: false, type: 'buy' });
   const [isStatementModalOpen, setIsStatementModalOpen] = useState(false);
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
+  const [isDeleteDataModalOpen, setIsDeleteDataModalOpen] = useState(false);
 
   const hasAutoSyncedOnOpen = useRef(false);
+  const latestStateRef = useRef({
+    portfolio,
+    zakatSettings,
+    monthlyDividendGoalSar,
+    watchlist,
+  });
+  latestStateRef.current = {
+    portfolio,
+    zakatSettings,
+    monthlyDividendGoalSar,
+    watchlist,
+  };
 
   // Persist to localStorage automatically
   useEffect(() => {
@@ -235,53 +259,46 @@ export default function App() {
     }
   }, [watchlist]);
 
-  const hydrateOrPushCloudPortfolio = useCallback(
-    async (verifiedUser: User) => {
-      setCloudSyncState('syncing');
-      setCloudSyncError(null);
-      try {
-        const cloudData = await loadCloudPortfolio(verifiedUser.uid);
-        if (cloudData) {
-          isHydratingCloudRef.current = true;
-          setPortfolio(cloudData.portfolio);
-          setZakatSettings(cloudData.zakatSettings);
-          if (
-            typeof cloudData.monthlyDividendGoalSar === 'number' &&
-            cloudData.monthlyDividendGoalSar >= 100
-          ) {
-            setMonthlyDividendGoalSar(cloudData.monthlyDividendGoalSar);
-          }
-          if (Array.isArray(cloudData.watchlist)) {
-            setWatchlist(cloudData.watchlist);
-          }
-          setTimeout(() => {
-            isHydratingCloudRef.current = false;
-          }, 0);
-        } else {
-          await saveCloudPortfolio(verifiedUser.uid, {
-            portfolio,
-            zakatSettings,
-            monthlyDividendGoalSar,
-            watchlist,
-          });
+  const hydrateOrPushCloudPortfolio = useCallback(async (signedInUser: User) => {
+    setCloudSyncState('syncing');
+    setCloudSyncError(null);
+    try {
+      const cloudData = await loadCloudPortfolio(signedInUser.uid);
+      if (cloudData) {
+        isHydratingCloudRef.current = true;
+        setPortfolio(cloudData.portfolio);
+        setZakatSettings(cloudData.zakatSettings);
+        if (
+          typeof cloudData.monthlyDividendGoalSar === 'number' &&
+          cloudData.monthlyDividendGoalSar >= 100
+        ) {
+          setMonthlyDividendGoalSar(cloudData.monthlyDividendGoalSar);
         }
-        cloudReadyRef.current = true;
-        setCloudSyncState('synced');
-      } catch (err) {
-        cloudReadyRef.current = false;
-        setCloudSyncState('error');
-        setCloudSyncError(
-          err instanceof Error && err.message.includes('Missing or insufficient permissions')
-            ? 'يرجى تفعيل رابط التحقق المرسل إلى بريدك الإلكتروني لبدء المزامنة السحابية.'
-            : 'تعذرت المزامنة السحابية مؤقتاً، بياناتك محفوظة محلياً.'
-        );
+        if (Array.isArray(cloudData.watchlist)) {
+          setWatchlist(cloudData.watchlist);
+        }
+        setTimeout(() => {
+          isHydratingCloudRef.current = false;
+        }, 0);
+      } else {
+        const snapshot = latestStateRef.current;
+        await saveCloudPortfolio(signedInUser.uid, {
+          portfolio: snapshot.portfolio,
+          zakatSettings: snapshot.zakatSettings,
+          monthlyDividendGoalSar: snapshot.monthlyDividendGoalSar,
+          watchlist: snapshot.watchlist,
+        });
       }
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    []
-  );
+      cloudReadyRef.current = true;
+      setCloudSyncState('synced');
+    } catch {
+      cloudReadyRef.current = false;
+      setCloudSyncState('error');
+      setCloudSyncError('تعذرت المزامنة السحابية مؤقتاً، بياناتك محفوظة محلياً.');
+    }
+  }, []);
 
-  // Listen to Firebase Auth state and hydrate cloud portfolio when signed in & verified
+  // Listen to Firebase Auth state and hydrate/push cloud portfolio immediately for any signed-in email or Google user
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
       setUser(nextUser);
@@ -294,21 +311,15 @@ export default function App() {
         return;
       }
 
-      if (!nextUser.emailVerified) {
-        cloudReadyRef.current = false;
-        setCloudSyncState('unverified');
-        return;
-      }
-
       await hydrateOrPushCloudPortfolio(nextUser);
     });
 
     return () => unsubscribe();
   }, [hydrateOrPushCloudPortfolio]);
 
-  // Debounced auto-save to Firestore whenever verified signed-in user modifies portfolio, Zakat, goal, or watchlist
+  // Debounced auto-save to Firestore whenever signed-in user modifies portfolio, Zakat, goal, or watchlist
   useEffect(() => {
-    if (!user || !user.emailVerified || !cloudReadyRef.current || isHydratingCloudRef.current) return;
+    if (!user || !cloudReadyRef.current || isHydratingCloudRef.current) return;
 
     const timer = window.setTimeout(async () => {
       setCloudSyncState('syncing');
@@ -360,7 +371,8 @@ export default function App() {
       if (displayName) {
         await updateProfile(cred.user, { displayName });
       }
-      await sendEmailVerification(cred.user);
+      // Send optional verification email in the background without blocking immediate cloud sync
+      void sendEmailVerification(cred.user).catch(() => {});
     } catch (err) {
       const code = (err as { code?: string })?.code;
       throw new Error(mapFirebaseAuthError(code));
@@ -376,39 +388,6 @@ export default function App() {
     }
   };
 
-  const handleCheckEmailVerified = async () => {
-    const current = auth.currentUser;
-    if (!current) return;
-    setCloudSyncError(null);
-    try {
-      await current.reload();
-      await current.getIdToken(true);
-      if (auth.currentUser?.emailVerified) {
-        setUser(auth.currentUser);
-        await hydrateOrPushCloudPortfolio(auth.currentUser);
-      } else {
-        setCloudSyncError(
-          'لم يتم تفعيل البريد بعد — افتح رابط التفعيل في بريدك (أو الرسائل غير المرغوب فيها) ثم أعد المحاولة.'
-        );
-      }
-    } catch {
-      setCloudSyncError('تعذر التحقق من حالة التفعيل حالياً. يرجى المحاولة مجدداً.');
-    }
-  };
-
-  const handleResendVerification = async () => {
-    const current = auth.currentUser;
-    if (!current) return;
-    setCloudSyncError(null);
-    try {
-      await sendEmailVerification(current);
-      setCloudSyncError('تم إعادة إرسال رابط التفعيل إلى بريدك الإلكتروني.');
-    } catch (err) {
-      const code = (err as { code?: string })?.code;
-      setCloudSyncError(mapFirebaseAuthError(code));
-    }
-  };
-
   const handleSignOut = async () => {
     try {
       await signOut(auth);
@@ -421,7 +400,7 @@ export default function App() {
   };
 
   const handleManualCloudSync = async () => {
-    if (!user || !user.emailVerified) return;
+    if (!user) return;
     setCloudSyncState('syncing');
     setCloudSyncError(null);
     try {
@@ -628,6 +607,10 @@ export default function App() {
     }));
   };
 
+  const handleDeleteStock = (symbol: string) => {
+    setPortfolio((prev) => removeStockFromPortfolio(prev, symbol));
+  };
+
   const handleStatementImportConfirm = (payload: {
     mode: 'merge' | 'replace';
     newAssets: StockAsset[];
@@ -669,9 +652,66 @@ export default function App() {
     setActiveTab('overview');
   };
 
-  const handleClearPortfolio = () => {
-    setPortfolio({ assets: [], transactions: [] });
-    setActiveTab('overview');
+  const handleDeleteData = async (scope: DeleteDataScope) => {
+    const nextSnapshot = applyDeleteScope(
+      {
+        portfolio,
+        watchlist,
+        zakatSettings,
+        monthlyDividendGoalSar,
+      },
+      scope
+    );
+
+    isHydratingCloudRef.current = true;
+    try {
+      setPortfolio(nextSnapshot.portfolio);
+      setWatchlist(nextSnapshot.watchlist);
+      setZakatSettings(nextSnapshot.zakatSettings);
+      setMonthlyDividendGoalSar(nextSnapshot.monthlyDividendGoalSar);
+
+      try {
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(nextSnapshot.portfolio));
+        window.localStorage.setItem(WATCHLIST_KEY, JSON.stringify(nextSnapshot.watchlist));
+        if (scope === 'all') {
+          window.localStorage.removeItem(ZAKAT_SETTINGS_KEY);
+          window.localStorage.removeItem(MONTHLY_GOAL_KEY);
+        }
+      } catch {
+        // Ignore storage errors
+      }
+
+      if (user) {
+        setCloudSyncState('syncing');
+        setCloudSyncError(null);
+        if (scope === 'all') {
+          await deleteCloudPortfolio(user.uid);
+        } else {
+          await saveCloudPortfolio(user.uid, {
+            portfolio: nextSnapshot.portfolio,
+            zakatSettings: nextSnapshot.zakatSettings,
+            monthlyDividendGoalSar: nextSnapshot.monthlyDividendGoalSar,
+            watchlist: nextSnapshot.watchlist,
+          });
+        }
+        cloudReadyRef.current = true;
+        setCloudSyncState('synced');
+      }
+
+      if (scope === 'portfolio' || scope === 'all') {
+        setPriceSources([]);
+        setZakatSources([]);
+        setActiveTab('overview');
+      }
+    } catch {
+      setCloudSyncState('error');
+      setCloudSyncError('تم حذف البيانات محلياً لكن تعذر تحديث النسخة السحابية. اضغط «مزامنة» لإعادة المحاولة.');
+      throw new Error('تعذر إتمام حذف النسخة السحابية حالياً. يرجى المحاولة مجدداً.');
+    } finally {
+      window.setTimeout(() => {
+        isHydratingCloudRef.current = false;
+      }, 0);
+    }
   };
 
   const handleExportJson = () => {
@@ -796,11 +836,22 @@ export default function App() {
               onOpenAuth={() => setIsAuthModalOpen(true)}
               onSignOut={() => void handleSignOut()}
               onManualSync={() => void handleManualCloudSync()}
-              onCheckVerified={() => void handleCheckEmailVerified()}
-              onResendVerification={() => void handleResendVerification()}
+              onEmailSignIn={handleEmailSignIn}
+              onEmailSignUp={handleEmailSignUp}
+              onPasswordReset={handlePasswordReset}
+              onGoogleSignIn={handleGoogleSignIn}
             />
 
             <PWAInstallButton variant="sidebar" />
+
+            <button
+              type="button"
+              onClick={() => setIsDeleteDataModalOpen(true)}
+              className="inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl border border-rose-200/80 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-50 whitespace-nowrap"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>حذف البيانات</span>
+            </button>
           </div>
         </aside>
 
@@ -836,8 +887,6 @@ export default function App() {
                 onOpenAuth={() => setIsAuthModalOpen(true)}
                 onSignOut={() => void handleSignOut()}
                 onManualSync={() => void handleManualCloudSync()}
-                onCheckVerified={() => void handleCheckEmailVerified()}
-                onResendVerification={() => void handleResendVerification()}
               />
               <PWAInstallButton variant="header" />
               <button
@@ -866,6 +915,8 @@ export default function App() {
                 onOpenAdvisor={() => setActiveTab('advisor')}
                 onOpenStatementImport={() => setIsStatementModalOpen(true)}
                 onOpenReport={() => setIsReportModalOpen(true)}
+                onDeleteStock={handleDeleteStock}
+                onOpenDeleteData={() => setIsDeleteDataModalOpen(true)}
               />
             )}
 
@@ -883,7 +934,7 @@ export default function App() {
                 onOpenModal={handleOpenModal}
                 onLoadExample10050={handleLoadExample10050}
                 onRestoreSeed={handleRestoreSeed}
-                onClearPortfolio={handleClearPortfolio}
+                onClearPortfolio={() => setIsDeleteDataModalOpen(true)}
                 onExportJson={handleExportJson}
                 onImportJson={handleImportJson}
               />
@@ -912,6 +963,7 @@ export default function App() {
                 onDeleteTransaction={handleDeleteTransaction}
                 onOpenModal={handleOpenModal}
                 onOpenStatementImport={() => setIsStatementModalOpen(true)}
+                onOpenDeleteData={() => setIsDeleteDataModalOpen(true)}
               />
             )}
 
@@ -987,6 +1039,18 @@ export default function App() {
         onEmailSignUp={handleEmailSignUp}
         onPasswordReset={handlePasswordReset}
         onGoogleSignIn={handleGoogleSignIn}
+      />
+
+      {/* Scoped Local + Cloud Data Deletion Modal */}
+      <DeleteDataModal
+        isOpen={isDeleteDataModalOpen}
+        onClose={() => setIsDeleteDataModalOpen(false)}
+        onConfirmDelete={handleDeleteData}
+        assetsCount={portfolio.assets.length}
+        transactionsCount={portfolio.transactions.length}
+        watchlistCount={watchlist.length}
+        isSignedIn={Boolean(user)}
+        userEmail={user?.email}
       />
 
       {/* Non-intrusive Offline Connectivity Indicator */}

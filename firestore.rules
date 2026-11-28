@@ -23,9 +23,8 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isVerifiedOwner(userId) {
+    function isOwner(userId) {
       return isSignedIn()
-        && request.auth.token.email_verified == true
         && request.auth.uid == userId;
     }
 
@@ -135,16 +134,16 @@ service cloud.firestore {
 
     // Root user portfolio settings document
     match /users/{userId} {
-      allow get: if isVerifiedOwner(userId) && isValidId(userId);
+      allow get: if isOwner(userId) && isValidId(userId);
       allow list: if false;
 
-      allow create: if isVerifiedOwner(userId)
+      allow create: if isOwner(userId)
         && isValidId(userId)
         && isValidUserMeta(incoming(), userId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
-      allow update: if isVerifiedOwner(userId)
+      allow update: if isOwner(userId)
         && isValidId(userId)
         && isValidUserMeta(incoming(), userId)
         && incoming().ownerId == existing().ownerId
@@ -154,19 +153,19 @@ service cloud.firestore {
           'excludeCompanyPaidZakat', 'zakatBasis', 'monthlyDividendGoalSar', 'updatedAt'
         ]);
 
-      allow delete: if isVerifiedOwner(userId) && isValidId(userId);
+      allow delete: if isOwner(userId) && isValidId(userId);
 
       // Subcollection: Stock Assets
       match /assets/{assetId} {
-        allow get: if isVerifiedOwner(userId)
+        allow get: if isOwner(userId)
           && isValidId(userId)
           && isValidId(assetId)
           && parentUserExistsAndOwned(userId);
 
-        allow list: if isVerifiedOwner(userId)
+        allow list: if isOwner(userId)
           && existing().ownerId == request.auth.uid;
 
-        allow create: if isVerifiedOwner(userId)
+        allow create: if isOwner(userId)
           && isValidId(userId)
           && isValidId(assetId)
           && isValidAsset(incoming(), userId)
@@ -174,7 +173,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && parentUserExistsAndOwned(userId);
 
-        allow update: if isVerifiedOwner(userId)
+        allow update: if isOwner(userId)
           && isValidId(userId)
           && isValidId(assetId)
           && isValidAsset(incoming(), userId)
@@ -196,7 +195,7 @@ service cloud.firestore {
             ])
           );
 
-        allow delete: if isVerifiedOwner(userId)
+        allow delete: if isOwner(userId)
           && isValidId(userId)
           && isValidId(assetId)
           && parentUserExistsAndOwned(userId);
@@ -204,15 +203,15 @@ service cloud.firestore {
 
       // Subcollection: Investment Transactions
       match /transactions/{transactionId} {
-        allow get: if isVerifiedOwner(userId)
+        allow get: if isOwner(userId)
           && isValidId(userId)
           && isValidId(transactionId)
           && parentUserExistsAndOwned(userId);
 
-        allow list: if isVerifiedOwner(userId)
+        allow list: if isOwner(userId)
           && existing().ownerId == request.auth.uid;
 
-        allow create: if isVerifiedOwner(userId)
+        allow create: if isOwner(userId)
           && isValidId(userId)
           && isValidId(transactionId)
           && isValidTransaction(incoming(), userId)
@@ -220,7 +219,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && parentUserExistsAndOwned(userId);
 
-        allow update: if isVerifiedOwner(userId)
+        allow update: if isOwner(userId)
           && isValidId(userId)
           && isValidId(transactionId)
           && isValidTransaction(incoming(), userId)
@@ -233,7 +232,7 @@ service cloud.firestore {
             'fundingSource', 'profitFundedAmountSar', 'capitalFundedAmountSar', 'note', 'updatedAt'
           ]);
 
-        allow delete: if isVerifiedOwner(userId)
+        allow delete: if isOwner(userId)
           && isValidId(userId)
           && isValidId(transactionId)
           && parentUserExistsAndOwned(userId);
@@ -241,15 +240,15 @@ service cloud.firestore {
 
       // Subcollection: Long-Term Investment Watchlist
       match /watchlist/{itemId} {
-        allow get: if isVerifiedOwner(userId)
+        allow get: if isOwner(userId)
           && isValidId(userId)
           && isValidId(itemId)
           && parentUserExistsAndOwned(userId);
 
-        allow list: if isVerifiedOwner(userId)
+        allow list: if isOwner(userId)
           && existing().ownerId == request.auth.uid;
 
-        allow create: if isVerifiedOwner(userId)
+        allow create: if isOwner(userId)
           && isValidId(userId)
           && isValidId(itemId)
           && isValidWatchlistItem(incoming(), userId)
@@ -257,7 +256,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && parentUserExistsAndOwned(userId);
 
-        allow update: if isVerifiedOwner(userId)
+        allow update: if isOwner(userId)
           && isValidId(userId)
           && isValidId(itemId)
           && isValidWatchlistItem(incoming(), userId)
@@ -270,7 +269,7 @@ service cloud.firestore {
             'dividendYieldPercent', 'peRatio', 'zakatStatus', 'zakatNote', 'note', 'addedAt', 'updatedAt'
           ]);
 
-        allow delete: if isVerifiedOwner(userId)
+        allow delete: if isOwner(userId)
           && isValidId(userId)
           && isValidId(itemId)
           && parentUserExistsAndOwned(userId);

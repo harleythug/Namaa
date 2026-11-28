@@ -1,5 +1,6 @@
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -475,3 +476,63 @@ export async function saveCloudPortfolio(
     }
   }
 }
+
+/**
+ * Permanently deletes all cloud portfolio data for the signed-in user.
+ * Deletes subcollections (assets, transactions, watchlist) first while the parent
+ * `/users/{uid}` document still exists (Master Gate), then deletes `/users/{uid}`.
+ */
+export async function deleteCloudPortfolio(uid: string): Promise<void> {
+  const userRef = doc(db, 'users', uid);
+  const userPath = `users/${uid}`;
+
+  let existingUserSnap;
+  try {
+    existingUserSnap = await getDoc(userRef);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, userPath);
+  }
+
+  if (!existingUserSnap.exists()) {
+    return;
+  }
+
+  let assetsSnap;
+  let txsSnap;
+  let watchlistSnap;
+  try {
+    [assetsSnap, txsSnap, watchlistSnap] = await Promise.all([
+      getDocs(query(collection(db, 'users', uid, 'assets'), where('ownerId', '==', uid))),
+      getDocs(query(collection(db, 'users', uid, 'transactions'), where('ownerId', '==', uid))),
+      getDocs(query(collection(db, 'users', uid, 'watchlist'), where('ownerId', '==', uid))),
+    ]);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, `users/${uid}/assets`);
+  }
+
+  const subDocRefs = [
+    ...assetsSnap.docs.map((d) => doc(db, 'users', uid, 'assets', d.id)),
+    ...txsSnap.docs.map((d) => doc(db, 'users', uid, 'transactions', d.id)),
+    ...watchlistSnap.docs.map((d) => doc(db, 'users', uid, 'watchlist', d.id)),
+  ];
+
+  const CHUNK_SIZE = 400;
+  for (let i = 0; i < subDocRefs.length; i += CHUNK_SIZE) {
+    const batch = writeBatch(db);
+    for (const ref of subDocRefs.slice(i, i + CHUNK_SIZE)) {
+      batch.delete(ref);
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `users/${uid}`);
+    }
+  }
+
+  try {
+    await deleteDoc(userRef);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, userPath);
+  }
+}
+

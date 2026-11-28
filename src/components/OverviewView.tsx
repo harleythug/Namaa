@@ -8,6 +8,7 @@ import {
   RefreshCw,
   Search,
   Sparkles,
+  Trash2,
   TrendingUp,
 } from 'lucide-react';
 import type {
@@ -35,6 +36,8 @@ interface OverviewViewProps {
   onOpenAdvisor: () => void;
   onOpenStatementImport: () => void;
   onOpenReport: () => void;
+  onDeleteStock: (symbol: string) => void;
+  onOpenDeleteData: () => void;
 }
 
 type HoldingFilter = 'all' | 'has_free' | 'capital_only';
@@ -51,6 +54,8 @@ export function OverviewView({
   onOpenAdvisor,
   onOpenStatementImport,
   onOpenReport,
+  onDeleteStock,
+  onOpenDeleteData,
 }: OverviewViewProps) {
   const [filter, setFilter] = useState<HoldingFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -143,7 +148,7 @@ export function OverviewView({
           )}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={onOpenReport}
@@ -161,6 +166,15 @@ export function OverviewView({
           >
             <RefreshCw className={`h-3.5 w-3.5 ${isRefreshingPrices ? 'animate-spin' : ''}`} />
             <span>{isRefreshingPrices ? 'جاري التحديث...' : 'تحديث الأسعار الآن'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={onOpenDeleteData}
+            data-testid="open-delete-data-btn"
+            className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-white px-3 py-2 text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-50 whitespace-nowrap"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            <span>حذف البيانات</span>
           </button>
         </div>
       </section>
@@ -480,7 +494,12 @@ export function OverviewView({
                 </thead>
                 <tbody className="divide-y divide-stone-100 text-sm">
                   {filteredHoldings.map((h) => (
-                    <DesktopHoldingRow key={h.asset.symbol} holding={h} onOpenModal={onOpenModal} />
+                    <DesktopHoldingRow
+                      key={h.asset.symbol}
+                      holding={h}
+                      onOpenModal={onOpenModal}
+                      onDeleteStock={onDeleteStock}
+                    />
                   ))}
                 </tbody>
               </table>
@@ -489,7 +508,12 @@ export function OverviewView({
             {/* Mobile Clean Touch Cards */}
             <div className="divide-y divide-stone-100 lg:hidden">
               {filteredHoldings.map((h) => (
-                <MobileHoldingRow key={h.asset.symbol} holding={h} onOpenModal={onOpenModal} />
+                <MobileHoldingRow
+                  key={h.asset.symbol}
+                  holding={h}
+                  onOpenModal={onOpenModal}
+                  onDeleteStock={onDeleteStock}
+                />
               ))}
             </div>
           </>
@@ -523,10 +547,13 @@ export function OverviewView({
 function DesktopHoldingRow({
   holding,
   onOpenModal,
+  onDeleteStock,
 }: {
   holding: HoldingPosition;
   onOpenModal: OverviewViewProps['onOpenModal'];
+  onDeleteStock: OverviewViewProps['onDeleteStock'];
 }) {
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
   const isFullyFree = holding.outOfPocketCostSar === 0 && holding.profitFundedShares > 0;
   const change = holding.asset.changePercent || 0;
 
@@ -669,24 +696,56 @@ function DesktopHoldingRow({
       </td>
 
       <td className="py-4 pr-3 pl-6 text-left">
-        <div className="flex items-center justify-end gap-1.5">
-          <button
-            type="button"
-            onClick={() => onOpenModal({ type: 'dividend', symbol: holding.asset.symbol })}
-            aria-label={`تسجيل أرباح لسهم ${holding.asset.name}`}
-            className="min-h-[34px] rounded-lg border border-stone-200 px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-stone-100 whitespace-nowrap"
-          >
-            + ربح
-          </button>
-          <button
-            type="button"
-            onClick={() => onOpenModal({ type: 'buy', symbol: holding.asset.symbol })}
-            aria-label={`شراء أسهم إضافية في ${holding.asset.name}`}
-            className="min-h-[34px] rounded-lg border border-emerald-900/20 bg-emerald-50/70 px-2.5 py-1 text-xs font-semibold text-[#0F5132] transition-colors hover:bg-emerald-100 whitespace-nowrap"
-          >
-            + شراء
-          </button>
-        </div>
+        {confirmingDelete ? (
+          <div className="flex items-center justify-end gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                onDeleteStock(holding.asset.symbol);
+                setConfirmingDelete(false);
+              }}
+              aria-label={`تأكيد حذف سهم ${holding.asset.name}`}
+              className="min-h-[34px] rounded-lg bg-rose-700 px-2.5 py-1 text-xs font-bold text-white transition-colors hover:bg-rose-800 whitespace-nowrap"
+            >
+              تأكيد الحذف
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmingDelete(false)}
+              className="min-h-[34px] rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 transition-colors hover:bg-stone-50 whitespace-nowrap"
+            >
+              إلغاء
+            </button>
+          </div>
+        ) : (
+          <div className="flex items-center justify-end gap-1.5">
+            <button
+              type="button"
+              onClick={() => onOpenModal({ type: 'dividend', symbol: holding.asset.symbol })}
+              aria-label={`تسجيل أرباح لسهم ${holding.asset.name}`}
+              className="min-h-[34px] rounded-lg border border-stone-200 px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-stone-100 whitespace-nowrap"
+            >
+              + ربح
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenModal({ type: 'buy', symbol: holding.asset.symbol })}
+              aria-label={`شراء أسهم إضافية في ${holding.asset.name}`}
+              className="min-h-[34px] rounded-lg border border-emerald-900/20 bg-emerald-50/70 px-2.5 py-1 text-xs font-semibold text-[#0F5132] transition-colors hover:bg-emerald-100 whitespace-nowrap"
+            >
+              + شراء
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmingDelete(true)}
+              aria-label={`حذف سهم ${holding.asset.name} وجميع عملياته`}
+              title="حذف السهم من المحفظة"
+              className="inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-lg border border-transparent text-slate-400 transition-colors hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
       </td>
     </tr>
   );
@@ -695,10 +754,13 @@ function DesktopHoldingRow({
 function MobileHoldingRow({
   holding,
   onOpenModal,
+  onDeleteStock,
 }: {
   holding: HoldingPosition;
   onOpenModal: OverviewViewProps['onOpenModal'];
+  onDeleteStock: OverviewViewProps['onDeleteStock'];
 }) {
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
   const isFullyFree = holding.outOfPocketCostSar === 0 && holding.profitFundedShares > 0;
   const change = holding.asset.changePercent || 0;
 
@@ -790,24 +852,55 @@ function MobileHoldingRow({
         </div>
       </div>
 
-      <div className="flex items-center gap-2 pt-1">
-        <button
-          type="button"
-          onClick={() => onOpenModal({ type: 'dividend', symbol: holding.asset.symbol })}
-          aria-label={`تسجيل أرباح لسهم ${holding.asset.name}`}
-          className="flex-1 min-h-[40px] rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-stone-50"
-        >
-          تسجيل أرباح
-        </button>
-        <button
-          type="button"
-          onClick={() => onOpenModal({ type: 'buy', symbol: holding.asset.symbol })}
-          aria-label={`شراء أسهم في ${holding.asset.name}`}
-          className="flex-1 min-h-[40px] rounded-xl border border-emerald-900/20 bg-emerald-50 px-3 py-2 text-xs font-semibold text-[#0F5132] hover:bg-emerald-100"
-        >
-          شراء إضافي
-        </button>
-      </div>
+      {confirmingDelete ? (
+        <div className="flex items-center gap-2 pt-1">
+          <button
+            type="button"
+            onClick={() => {
+              onDeleteStock(holding.asset.symbol);
+              setConfirmingDelete(false);
+            }}
+            aria-label={`تأكيد حذف سهم ${holding.asset.name}`}
+            className="flex-1 min-h-[40px] rounded-xl bg-rose-700 px-3 py-2 text-xs font-bold text-white hover:bg-rose-800"
+          >
+            تأكيد حذف السهم وعملياته
+          </button>
+          <button
+            type="button"
+            onClick={() => setConfirmingDelete(false)}
+            className="min-h-[40px] rounded-xl border border-stone-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-stone-50"
+          >
+            إلغاء
+          </button>
+        </div>
+      ) : (
+        <div className="flex items-center gap-2 pt-1">
+          <button
+            type="button"
+            onClick={() => onOpenModal({ type: 'dividend', symbol: holding.asset.symbol })}
+            aria-label={`تسجيل أرباح لسهم ${holding.asset.name}`}
+            className="flex-1 min-h-[40px] rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-stone-50"
+          >
+            تسجيل أرباح
+          </button>
+          <button
+            type="button"
+            onClick={() => onOpenModal({ type: 'buy', symbol: holding.asset.symbol })}
+            aria-label={`شراء أسهم في ${holding.asset.name}`}
+            className="flex-1 min-h-[40px] rounded-xl border border-emerald-900/20 bg-emerald-50 px-3 py-2 text-xs font-semibold text-[#0F5132] hover:bg-emerald-100"
+          >
+            شراء إضافي
+          </button>
+          <button
+            type="button"
+            onClick={() => setConfirmingDelete(true)}
+            aria-label={`حذف سهم ${holding.asset.name} وجميع عملياته`}
+            className="inline-flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-xl border border-rose-200 bg-white text-rose-700 hover:bg-rose-50"
+          >
+            <Trash2 className="h-4 w-4" />
+          </button>
+        </div>
+      )}
     </div>
   );
 }

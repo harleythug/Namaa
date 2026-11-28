@@ -16,6 +16,7 @@ interface LedgerViewProps {
   onDeleteTransaction: (id: string) => void;
   onOpenModal: (opts?: { type?: TransactionType }) => void;
   onOpenStatementImport: () => void;
+  onOpenDeleteData: () => void;
 }
 
 type LedgerFilter = 'all' | 'free_buy' | 'capital_buy' | 'dividend' | 'corporate' | 'sell';
@@ -27,6 +28,7 @@ export function LedgerView({
   onDeleteTransaction,
   onOpenModal,
   onOpenStatementImport,
+  onOpenDeleteData,
 }: LedgerViewProps) {
   const [filter, setFilter] = useState<LedgerFilter>('all');
 
@@ -169,6 +171,14 @@ export function LedgerView({
             >
               <Plus className="h-4 w-4" />
               <span>عملية جديدة</span>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenDeleteData}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-rose-200 bg-white px-3 text-xs font-semibold text-rose-700 hover:bg-rose-50 whitespace-nowrap"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>حذف البيانات</span>
             </button>
           </div>
         </div>

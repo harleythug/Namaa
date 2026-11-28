@@ -3,13 +3,12 @@ import {
   Cloud,
   CloudCheck,
   Loader2,
-  LogIn,
   LogOut,
-  MailCheck,
   RefreshCw,
 } from 'lucide-react';
+import { EmailPasswordAuthForm } from './EmailPasswordAuthForm';
 
-export type CloudSyncState = 'idle' | 'syncing' | 'synced' | 'unverified' | 'error';
+export type CloudSyncState = 'idle' | 'syncing' | 'synced' | 'error';
 
 interface AccountSyncControlProps {
   variant: 'sidebar' | 'header';
@@ -20,8 +19,10 @@ interface AccountSyncControlProps {
   onOpenAuth: () => void;
   onSignOut: () => void;
   onManualSync: () => void;
-  onCheckVerified: () => void;
-  onResendVerification: () => void;
+  onEmailSignIn?: (email: string, password: string) => Promise<void>;
+  onEmailSignUp?: (email: string, password: string, displayName: string) => Promise<void>;
+  onPasswordReset?: (email: string) => Promise<void>;
+  onGoogleSignIn?: () => Promise<void>;
 }
 
 export function AccountSyncControl({
@@ -33,8 +34,10 @@ export function AccountSyncControl({
   onOpenAuth,
   onSignOut,
   onManualSync,
-  onCheckVerified,
-  onResendVerification,
+  onEmailSignIn,
+  onEmailSignUp,
+  onPasswordReset,
+  onGoogleSignIn,
 }: AccountSyncControlProps) {
   if (variant === 'header') {
     if (isAuthLoading) return null;
@@ -49,30 +52,6 @@ export function AccountSyncControl({
           <Cloud className="h-4 w-4 text-[#0F5132]" />
           <span className="hidden sm:inline">مزامنة سحابية</span>
         </button>
-      );
-    }
-
-    if (syncState === 'unverified') {
-      return (
-        <div className="flex items-center gap-1.5 lg:hidden">
-          <button
-            type="button"
-            onClick={onCheckVerified}
-            aria-label="تحقق من تفعيل البريد الإلكتروني"
-            className="inline-flex h-10 items-center justify-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-2.5 text-xs font-semibold text-amber-900"
-          >
-            <MailCheck className="h-4 w-4" />
-            <span className="hidden sm:inline">تفعيل البريد</span>
-          </button>
-          <button
-            type="button"
-            onClick={onSignOut}
-            aria-label="تسجيل الخروج من الحساب السحابي"
-            className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-stone-200 bg-white text-slate-600 hover:bg-stone-50"
-          >
-            <LogOut className="h-4 w-4" />
-          </button>
-        </div>
       );
     }
 
@@ -114,73 +93,40 @@ export function AccountSyncControl({
 
   if (!user) {
     return (
-      <div className="space-y-2 rounded-xl border border-stone-200 bg-stone-50/70 p-3">
-        <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
-          <Cloud className="h-3.5 w-3.5 text-[#0F5132]" />
-          <span>المزامنة السحابية</span>
+      <section
+        aria-label="المزامنة السحابية"
+        className="space-y-2.5 rounded-xl border border-stone-200 bg-stone-50/70 p-3"
+      >
+        <div className="space-y-0.5">
+          <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
+            <Cloud className="h-3.5 w-3.5 text-[#0F5132]" />
+            <span>المزامنة السحابية</span>
+          </div>
+          <p className="text-[11px] leading-relaxed text-slate-500">
+            سجّل بأي بريد إلكتروني أو بحساب Google لحفظ محفظتك ومزامنتها بين أجهزتك.
+          </p>
         </div>
-        <p className="text-[11px] leading-relaxed text-slate-500">
-          سجّل بأي بريد إلكتروني (iCloud، Outlook، Gmail...) أو بحساب Google لمزامنة محفظتك تلقائياً بين الجوال واللابتوب.
-        </p>
-        <button
-          type="button"
-          onClick={onOpenAuth}
-          className="inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-slate-800 whitespace-nowrap"
-        >
-          <LogIn className="h-3.5 w-3.5" />
-          <span>تسجيل الدخول / حساب جديد</span>
-        </button>
-        {syncErrorMessage && (
-          <p className="text-[11px] font-medium text-amber-800">{syncErrorMessage}</p>
-        )}
-      </div>
-    );
-  }
 
-  if (syncState === 'unverified') {
-    return (
-      <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50/70 p-3">
-        <div className="flex items-center gap-1.5 text-xs font-bold text-amber-950">
-          <MailCheck className="h-3.5 w-3.5 text-amber-700" />
-          <span>بانتظار تفعيل البريد</span>
-        </div>
-        <p className="truncate text-[11px] font-medium text-amber-900" dir="ltr">
-          {user.email}
-        </p>
-        <p className="text-[11px] leading-relaxed text-amber-800">
-          افتح رابط التفعيل المرسل إلى بريدك ثم اضغط «تحققت من بريدي» لبدء المزامنة السحابية.
-        </p>
-        {syncErrorMessage && (
-          <p className="text-[11px] font-medium text-amber-950">{syncErrorMessage}</p>
-        )}
-        <div className="flex flex-col gap-1.5 pt-0.5">
+        {onEmailSignIn && onEmailSignUp && onPasswordReset && onGoogleSignIn ? (
+          <EmailPasswordAuthForm
+            idPrefix="sidebar-auth"
+            compact
+            onEmailSignIn={onEmailSignIn}
+            onEmailSignUp={onEmailSignUp}
+            onPasswordReset={onPasswordReset}
+            onGoogleSignIn={onGoogleSignIn}
+            externalError={syncErrorMessage}
+          />
+        ) : (
           <button
             type="button"
-            onClick={onCheckVerified}
-            className="inline-flex min-h-[34px] w-full items-center justify-center gap-1 rounded-lg bg-[#0F5132] px-2.5 text-[11px] font-semibold text-white hover:bg-[#0B3D26]"
+            onClick={onOpenAuth}
+            className="inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-slate-800 whitespace-nowrap"
           >
-            <RefreshCw className="h-3 w-3" />
-            <span>تحققت من بريدي</span>
+            <span>تسجيل الدخول / حساب جديد</span>
           </button>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={onResendVerification}
-              className="inline-flex min-h-[32px] flex-1 items-center justify-center rounded-lg border border-amber-300 bg-white px-2 text-[11px] font-semibold text-amber-900 hover:bg-amber-50"
-            >
-              إعادة الإرسال
-            </button>
-            <button
-              type="button"
-              onClick={onSignOut}
-              className="inline-flex min-h-[32px] items-center justify-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 text-[11px] font-semibold text-slate-600 hover:bg-stone-50"
-            >
-              <LogOut className="h-3 w-3" />
-              <span>خروج</span>
-            </button>
-          </div>
-        </div>
-      </div>
+        )}
+      </section>
     );
   }
 
