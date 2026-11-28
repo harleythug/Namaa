@@ -10,94 +10,85 @@ import type {
 } from '../types/portfolio';
 import type { ProfitRebalancePlan } from '../utils/wealthAnalytics';
 
+async function postToGeminiProxy<T>(
+  payload: Record<string, unknown>,
+  fallbackError: string
+): Promise<T> {
+  const response = await fetch('/api/gemini', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error((data as { error?: string }).error || fallbackError);
+  }
+  return data as T;
+}
+
 export async function refreshLivePrices(
   assets: StockAsset[]
 ): Promise<LivePriceRefreshResponse> {
-  const response = await fetch('/api/prices/refresh', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+  return postToGeminiProxy<LivePriceRefreshResponse>(
+    {
+      action: 'prices',
       symbols: assets.map((a) => ({
         symbol: a.symbol,
         name: a.name,
         market: a.market,
         currency: a.currency,
       })),
-    }),
-  });
-
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(data.error || 'تعذر تحديث الأسعار من المصادر الموثوقة حالياً.');
-  }
-  return data as LivePriceRefreshResponse;
+    },
+    'تعذر تحديث الأسعار من المصادر الموثوقة حالياً.'
+  );
 }
 
 export async function lookupStockByQuery(query: string): Promise<StockLookupResponse> {
-  const response = await fetch('/api/stocks/lookup', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ query }),
-  });
-
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(data.error || 'تعذر العثور على بيانات هذا السهم.');
-  }
-  return data as StockLookupResponse;
+  return postToGeminiProxy<StockLookupResponse>(
+    { action: 'lookup', query },
+    'تعذر العثور على بيانات هذا السهم.'
+  );
 }
 
 export async function researchPortfolioZakat(
   assets: StockAsset[]
 ): Promise<ZakatResearchResponse> {
-  const response = await fetch('/api/stocks/zakat-research', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+  return postToGeminiProxy<ZakatResearchResponse>(
+    {
+      action: 'zakat',
       symbols: assets.map((a) => ({
         symbol: a.symbol,
         name: a.name,
         market: a.market,
         sector: a.sector,
       })),
-    }),
-  });
-
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(data.error || 'تعذر فحص حالة الزكاة من المواقع الموثوقة حالياً.');
-  }
-  return data as ZakatResearchResponse;
+    },
+    'تعذر فحص حالة الزكاة من المواقع الموثوقة حالياً.'
+  );
 }
 
 export async function fetchTasiBenchmark(): Promise<TasiBenchmarkResponse> {
-  const response = await fetch('/api/market/tasi');
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(data.error || 'تعذر جلب بيانات مؤشر تاسي (TASI) حالياً.');
-  }
-  return data as TasiBenchmarkResponse;
+  return postToGeminiProxy<TasiBenchmarkResponse>(
+    { action: 'tasi' },
+    'تعذر جلب بيانات مؤشر تاسي (TASI) حالياً.'
+  );
 }
 
 export async function fetchCompanyEvents(
   assets: StockAsset[]
 ): Promise<CompanyEventsResponse> {
-  const response = await fetch('/api/stocks/events', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+  return postToGeminiProxy<CompanyEventsResponse>(
+    {
+      action: 'events',
       symbols: assets.map((a) => ({
         symbol: a.symbol,
         name: a.name,
         market: a.market,
       })),
-    }),
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(data.error || 'تعذر جلب إعلانات شركاتك من المصادر الموثوقة حالياً.');
-  }
-  return data as CompanyEventsResponse;
+    },
+    'تعذر جلب إعلانات شركاتك من المصادر الموثوقة حالياً.'
+  );
 }
 
 export async function askInvestmentAdvisor(
@@ -131,27 +122,19 @@ export async function askInvestmentAdvisor(
     })),
   };
 
-  const response = await fetch('/api/ai/analyze', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ question, portfolioContext }),
-  });
-
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(data.error || 'تعذر الاتصال بالمستشار الاستثماري حالياً.');
-  }
-  return data as AiAnalysisResponse;
+  return postToGeminiProxy<AiAnalysisResponse>(
+    { action: 'analyze', question, portfolioContext },
+    'تعذر الاتصال بالمستشار الاستثماري حالياً.'
+  );
 }
 
 export async function askRebalanceRationale(
   plan: ProfitRebalancePlan,
   summary: PortfolioSummary
 ): Promise<AiAnalysisResponse> {
-  const response = await fetch('/api/ai/rebalance', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+  return postToGeminiProxy<AiAnalysisResponse>(
+    {
+      action: 'rebalance',
       budgetSar: plan.budgetSar,
       strategy: plan.strategy,
       totalMarketValueSar: summary.totalMarketValueSar,
@@ -166,14 +149,9 @@ export async function askRebalanceRationale(
         estimatedFreeShares: r.estimatedFreeShares,
         dividendYieldPercent: r.holding.asset.dividendYieldPercent,
       })),
-    }),
-  });
-
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(data.error || 'تعذر توليد التحليل الذكي لخطة إعادة التوازن.');
-  }
-  return data as AiAnalysisResponse;
+    },
+    'تعذر توليد التحليل الذكي لخطة إعادة التوازن.'
+  );
 }
 
 export interface StatementParseApiResponse {
@@ -210,15 +188,8 @@ export async function parseStatementWithAi(payload: {
   files?: Array<{ fileName: string; mimeType: string; base64Data: string }>;
   text?: string;
 }): Promise<StatementParseApiResponse> {
-  const response = await fetch('/api/statements/parse', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(data.error || 'تعذر تحليل كشف الحساب حالياً.');
-  }
-  return data as StatementParseApiResponse;
+  return postToGeminiProxy<StatementParseApiResponse>(
+    { action: 'statement', ...payload },
+    'تعذر تحليل كشف الحساب حالياً.'
+  );
 }

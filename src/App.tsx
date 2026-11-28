@@ -8,9 +8,14 @@ import {
   Sparkles,
 } from 'lucide-react';
 import {
+  createUserWithEmailAndPassword,
   onAuthStateChanged,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updateProfile,
   type User,
 } from 'firebase/auth';
 import {
@@ -40,10 +45,12 @@ import { AdvisorView } from './components/AdvisorView';
 import { TransactionModal } from './components/TransactionModal';
 import { StatementImportModal } from './components/StatementImportModal';
 import { InvestorReportModal } from './components/InvestorReportModal';
-import { AccountSyncControl } from './components/AccountSyncControl';
+import { AccountSyncControl, type CloudSyncState } from './components/AccountSyncControl';
+import { AuthModal } from './components/AuthModal';
 import { Money } from './components/Formatters';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { mapFirebaseAuthError } from './utils/authValidation';
 
 const STORAGE_KEY = 'namaa_investment_portfolio_v1';
 const ZAKAT_SETTINGS_KEY = 'namaa_zakat_settings_v1';
@@ -177,8 +184,9 @@ export default function App() {
   // Firebase Auth & Cloud Sync state
   const [user, setUser] = useState<User | null>(null);
   const [isAuthLoading, setIsAuthLoading] = useState(true);
-  const [cloudSyncState, setCloudSyncState] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle');
+  const [cloudSyncState, setCloudSyncState] = useState<CloudSyncState>('idle');
   const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
+  const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const isHydratingCloudRef = useRef(false);
   const cloudReadyRef = useRef(false);
 
@@ -227,27 +235,20 @@ export default function App() {
     }
   }, [watchlist]);
 
-  // Listen to Firebase Auth state and hydrate cloud portfolio when signed in
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
-      setUser(nextUser);
-      setIsAuthLoading(false);
-      setCloudSyncError(null);
-
-      if (!nextUser) {
-        cloudReadyRef.current = false;
-        setCloudSyncState('idle');
-        return;
-      }
-
+  const hydrateOrPushCloudPortfolio = useCallback(
+    async (verifiedUser: User) => {
       setCloudSyncState('syncing');
+      setCloudSyncError(null);
       try {
-        const cloudData = await loadCloudPortfolio(nextUser.uid);
+        const cloudData = await loadCloudPortfolio(verifiedUser.uid);
         if (cloudData) {
           isHydratingCloudRef.current = true;
           setPortfolio(cloudData.portfolio);
           setZakatSettings(cloudData.zakatSettings);
-          if (typeof cloudData.monthlyDividendGoalSar === 'number' && cloudData.monthlyDividendGoalSar >= 100) {
+          if (
+            typeof cloudData.monthlyDividendGoalSar === 'number' &&
+            cloudData.monthlyDividendGoalSar >= 100
+          ) {
             setMonthlyDividendGoalSar(cloudData.monthlyDividendGoalSar);
           }
           if (Array.isArray(cloudData.watchlist)) {
@@ -257,8 +258,7 @@ export default function App() {
             isHydratingCloudRef.current = false;
           }, 0);
         } else {
-          // First-time sign-in: push current local portfolio safely to cloud
-          await saveCloudPortfolio(nextUser.uid, {
+          await saveCloudPortfolio(verifiedUser.uid, {
             portfolio,
             zakatSettings,
             monthlyDividendGoalSar,
@@ -272,19 +272,43 @@ export default function App() {
         setCloudSyncState('error');
         setCloudSyncError(
           err instanceof Error && err.message.includes('Missing or insufficient permissions')
-            ? 'تعذر الوصول للبيانات السحابية — يرجى التأكد من تفعيل البريد في حساب Google.'
+            ? 'يرجى تفعيل رابط التحقق المرسل إلى بريدك الإلكتروني لبدء المزامنة السحابية.'
             : 'تعذرت المزامنة السحابية مؤقتاً، بياناتك محفوظة محلياً.'
         );
       }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+
+  // Listen to Firebase Auth state and hydrate cloud portfolio when signed in & verified
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
+      setUser(nextUser);
+      setIsAuthLoading(false);
+      setCloudSyncError(null);
+
+      if (!nextUser) {
+        cloudReadyRef.current = false;
+        setCloudSyncState('idle');
+        return;
+      }
+
+      if (!nextUser.emailVerified) {
+        cloudReadyRef.current = false;
+        setCloudSyncState('unverified');
+        return;
+      }
+
+      await hydrateOrPushCloudPortfolio(nextUser);
     });
 
     return () => unsubscribe();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [hydrateOrPushCloudPortfolio]);
 
-  // Debounced auto-save to Firestore whenever signed-in user modifies portfolio, Zakat, goal, or watchlist
+  // Debounced auto-save to Firestore whenever verified signed-in user modifies portfolio, Zakat, goal, or watchlist
   useEffect(() => {
-    if (!user || !cloudReadyRef.current || isHydratingCloudRef.current) return;
+    if (!user || !user.emailVerified || !cloudReadyRef.current || isHydratingCloudRef.current) return;
 
     const timer = window.setTimeout(async () => {
       setCloudSyncState('syncing');
@@ -306,15 +330,82 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [user, portfolio, zakatSettings, monthlyDividendGoalSar, watchlist]);
 
-  const handleSignIn = async () => {
+  const handleGoogleSignIn = async () => {
     setCloudSyncError(null);
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      const code = (err as { code?: string })?.code ?? '';
-      if (code !== 'auth/popup-closed-by-user' && code !== 'auth/cancelled-popup-request') {
-        setCloudSyncError('تعذر تسجيل الدخول عبر Google. يرجى السماح بالنوافذ المنبثقة والمحاولة مجدداً.');
+      const code = (err as { code?: string })?.code;
+      const mapped = mapFirebaseAuthError(code);
+      if (mapped) {
+        throw new Error(mapped);
       }
+    }
+  };
+
+  const handleEmailSignIn = async (email: string, password: string) => {
+    setCloudSyncError(null);
+    try {
+      await signInWithEmailAndPassword(auth, email, password);
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      throw new Error(mapFirebaseAuthError(code));
+    }
+  };
+
+  const handleEmailSignUp = async (email: string, password: string, displayName: string) => {
+    setCloudSyncError(null);
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, email, password);
+      if (displayName) {
+        await updateProfile(cred.user, { displayName });
+      }
+      await sendEmailVerification(cred.user);
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      throw new Error(mapFirebaseAuthError(code));
+    }
+  };
+
+  const handlePasswordReset = async (email: string) => {
+    try {
+      await sendPasswordResetEmail(auth, email);
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      throw new Error(mapFirebaseAuthError(code));
+    }
+  };
+
+  const handleCheckEmailVerified = async () => {
+    const current = auth.currentUser;
+    if (!current) return;
+    setCloudSyncError(null);
+    try {
+      await current.reload();
+      await current.getIdToken(true);
+      if (auth.currentUser?.emailVerified) {
+        setUser(auth.currentUser);
+        await hydrateOrPushCloudPortfolio(auth.currentUser);
+      } else {
+        setCloudSyncError(
+          'لم يتم تفعيل البريد بعد — افتح رابط التفعيل في بريدك (أو الرسائل غير المرغوب فيها) ثم أعد المحاولة.'
+        );
+      }
+    } catch {
+      setCloudSyncError('تعذر التحقق من حالة التفعيل حالياً. يرجى المحاولة مجدداً.');
+    }
+  };
+
+  const handleResendVerification = async () => {
+    const current = auth.currentUser;
+    if (!current) return;
+    setCloudSyncError(null);
+    try {
+      await sendEmailVerification(current);
+      setCloudSyncError('تم إعادة إرسال رابط التفعيل إلى بريدك الإلكتروني.');
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      setCloudSyncError(mapFirebaseAuthError(code));
     }
   };
 
@@ -330,7 +421,7 @@ export default function App() {
   };
 
   const handleManualCloudSync = async () => {
-    if (!user) return;
+    if (!user || !user.emailVerified) return;
     setCloudSyncState('syncing');
     setCloudSyncError(null);
     try {
@@ -702,9 +793,11 @@ export default function App() {
               isAuthLoading={isAuthLoading}
               syncState={cloudSyncState}
               syncErrorMessage={cloudSyncError}
-              onSignIn={() => void handleSignIn()}
+              onOpenAuth={() => setIsAuthModalOpen(true)}
               onSignOut={() => void handleSignOut()}
               onManualSync={() => void handleManualCloudSync()}
+              onCheckVerified={() => void handleCheckEmailVerified()}
+              onResendVerification={() => void handleResendVerification()}
             />
 
             <PWAInstallButton variant="sidebar" />
@@ -740,9 +833,11 @@ export default function App() {
                 isAuthLoading={isAuthLoading}
                 syncState={cloudSyncState}
                 syncErrorMessage={cloudSyncError}
-                onSignIn={() => void handleSignIn()}
+                onOpenAuth={() => setIsAuthModalOpen(true)}
                 onSignOut={() => void handleSignOut()}
                 onManualSync={() => void handleManualCloudSync()}
+                onCheckVerified={() => void handleCheckEmailVerified()}
+                onResendVerification={() => void handleResendVerification()}
               />
               <PWAInstallButton variant="header" />
               <button
@@ -882,6 +977,16 @@ export default function App() {
         zakatSettings={zakatSettings}
         monthlyDividendGoalSar={monthlyDividendGoalSar}
         onClose={() => setIsReportModalOpen(false)}
+      />
+
+      {/* Universal Email & Google Cloud Sync Auth Modal */}
+      <AuthModal
+        isOpen={isAuthModalOpen}
+        onClose={() => setIsAuthModalOpen(false)}
+        onEmailSignIn={handleEmailSignIn}
+        onEmailSignUp={handleEmailSignUp}
+        onPasswordReset={handlePasswordReset}
+        onGoogleSignIn={handleGoogleSignIn}
       />
 
       {/* Non-intrusive Offline Connectivity Indicator */}

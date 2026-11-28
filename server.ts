@@ -10,6 +10,7 @@ import {
   parseSnbCapitalPages,
   type ParsedSnbStatement,
 } from './src/utils/snbParser.ts';
+import { onRequestPost as cloudflareGeminiHandler } from './functions/api/gemini.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -204,6 +205,93 @@ async function startServer() {
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, timestamp: new Date().toISOString() });
+  });
+
+  /**
+   * Unified server-side proxy endpoint matching the Cloudflare Pages Function (functions/api/gemini.ts).
+   * In Node/Express, preserves fast deterministic SNB Capital PDF parsing before forwarding to onRequestPost.
+   */
+  app.post(['/api/gemini', '/api/chat'], async (req, res) => {
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const action = typeof body.action === 'string' ? body.action.trim().toLowerCase() : 'analyze';
+
+      if (action === 'statement') {
+        const rawMode = String(body.mode ?? 'text');
+        const mode: 'files' | 'file' | 'text' =
+          rawMode === 'files' ? 'files' : rawMode === 'file' ? 'file' : 'text';
+        const fileName = String(body.fileName ?? '').trim();
+        const incomingFiles: Array<{ fileName: string; mimeType: string; base64Data: string }> =
+          mode === 'files' && Array.isArray(body.files)
+            ? body.files
+                .slice(0, 24)
+                .map((f: Record<string, unknown>) => ({
+                  fileName: String(f.fileName ?? 'statement.pdf').trim(),
+                  mimeType: String(f.mimeType ?? '').trim(),
+                  base64Data: String(f.base64Data ?? '').trim(),
+                }))
+                .filter((f: { base64Data: string }) => f.base64Data.length > 0)
+            : mode === 'file'
+            ? [
+                {
+                  fileName: fileName || 'statement.pdf',
+                  mimeType: String(body.mimeType ?? '').trim(),
+                  base64Data: String(body.base64Data ?? '').trim(),
+                },
+              ]
+            : [];
+
+        if (incomingFiles.length > 0) {
+          const snbParsed: ParsedSnbStatement[] = [];
+          let nonSnbCount = 0;
+
+          for (const f of incomingFiles) {
+            if (f.mimeType === 'application/pdf' || f.fileName.toLowerCase().endsWith('.pdf')) {
+              try {
+                const buffer = Buffer.from(f.base64Data, 'base64');
+                const { text: pages } = await extractText(new Uint8Array(buffer), {
+                  mergePages: false,
+                });
+                const parsed = parseSnbCapitalPages(pages, f.fileName);
+                if (parsed) {
+                  snbParsed.push(parsed);
+                  continue;
+                }
+              } catch {
+                // Fall through to Gemini parser if unpdf cannot extract text
+              }
+            }
+            nonSnbCount++;
+          }
+
+          if (snbParsed.length > 0 && nonSnbCount === 0) {
+            res.setHeader('Cache-Control', 'no-store');
+            res.json(mergeMultiMonthSnbStatements(snbParsed));
+            return;
+          }
+        }
+      }
+
+      const webRequest = new Request('http://localhost/api/gemini', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+
+      const cfResponse = await cloudflareGeminiHandler({
+        request: webRequest,
+        env: { GEMINI_API_KEY: process.env.GEMINI_API_KEY },
+      });
+
+      res.status(cfResponse.status);
+      cfResponse.headers.forEach((value, key) => {
+        res.setHeader(key, value);
+      });
+      res.send(await cfResponse.text());
+    } catch (err) {
+      const formatted = formatApiError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
   });
 
   /**
