@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   calculatePortfolioSummary,
+  compareSymbolsByCompanyNumber,
   computeBuySplit,
+  extractAutoLookupCode,
   projectDividendSnowball,
 } from './portfolioMath';
 import type { PortfolioTransaction, StockAsset } from '../types/portfolio';
@@ -215,3 +217,82 @@ test('dividend snowball projection compounds free shares over years', () => {
   assert.ok(points[5].freeSharesValue > points[0].freeSharesValue);
   assert.ok(points[5].totalPortfolioValue > points[5].outOfPocketCapital);
 });
+
+test('calculatePortfolioSummary sorts holdings by company number ascending (numeric codes first, then alphabetic tickers)', () => {
+  const assets: StockAsset[] = [
+    {
+      symbol: '7010.SR',
+      name: 'stc',
+      sector: 'الاتصالات',
+      market: 'TADAWUL',
+      currency: 'SAR',
+      currentPrice: 40,
+      changePercent: 0,
+      dividendYieldPercent: 5,
+    },
+    {
+      symbol: 'AAPL',
+      name: 'Apple',
+      sector: 'التقنية',
+      market: 'US',
+      currency: 'USD',
+      currentPrice: 200,
+      changePercent: 0,
+      dividendYieldPercent: 0.5,
+    },
+    {
+      symbol: '2222.SR',
+      name: 'أرامكو',
+      sector: 'الطاقة',
+      market: 'TADAWUL',
+      currency: 'SAR',
+      currentPrice: 27,
+      changePercent: 0,
+      dividendYieldPercent: 6,
+    },
+    {
+      symbol: '1120.SR',
+      name: 'الراجحي',
+      sector: 'المصارف',
+      market: 'TADAWUL',
+      currency: 'SAR',
+      currentPrice: 90,
+      changePercent: 0,
+      dividendYieldPercent: 3,
+    },
+    {
+      symbol: '2010.SR',
+      name: 'سابك',
+      sector: 'المواد الأساسية',
+      market: 'TADAWUL',
+      currency: 'SAR',
+      currentPrice: 65,
+      changePercent: 0,
+      dividendYieldPercent: 4.5,
+    },
+  ];
+
+  const transactions: PortfolioTransaction[] = [
+    { id: '1', date: '2026-01-01', type: 'buy', symbol: '7010.SR', shares: 100, pricePerShare: 40, totalAmountSar: 4000, fundingSource: 'capital' },
+    { id: '2', date: '2026-01-01', type: 'buy', symbol: 'AAPL', shares: 100, pricePerShare: 200, totalAmountSar: 75000, fundingSource: 'capital' },
+    { id: '3', date: '2026-01-01', type: 'buy', symbol: '2222.SR', shares: 1000, pricePerShare: 27, totalAmountSar: 27000, fundingSource: 'capital' },
+    { id: '4', date: '2026-01-01', type: 'buy', symbol: '1120.SR', shares: 10, pricePerShare: 90, totalAmountSar: 900, fundingSource: 'capital' },
+    { id: '5', date: '2026-01-01', type: 'buy', symbol: '2010.SR', shares: 20, pricePerShare: 65, totalAmountSar: 1300, fundingSource: 'capital' },
+  ];
+
+  const summary = calculatePortfolioSummary(assets, transactions);
+  const orderedSymbols = summary.holdings.map((h) => h.asset.symbol);
+  assert.deepEqual(orderedSymbols, ['1120.SR', '2010.SR', '2222.SR', '7010.SR', 'AAPL']);
+  assert.ok(compareSymbolsByCompanyNumber('1150.SR', '2010.SR') < 0);
+});
+
+test('extractAutoLookupCode triggers strictly on the 4th digit including Arabic-Indic digits', () => {
+  assert.equal(extractAutoLookupCode('201'), null);
+  assert.equal(extractAutoLookupCode('2010'), '2010');
+  assert.equal(extractAutoLookupCode(' 2222 '), '2222');
+  assert.equal(extractAutoLookupCode('٢٠١٠'), '2010');
+  assert.equal(extractAutoLookupCode('20105'), null);
+  assert.equal(extractAutoLookupCode('AAPL'), null);
+  assert.equal(extractAutoLookupCode(''), null);
+});
+

@@ -9,6 +9,75 @@ import type {
 
 export const USD_TO_SAR = 3.75;
 
+const ARABIC_INDIC_DIGITS: Record<string, string> = {
+  '٠': '0',
+  '١': '1',
+  '٢': '2',
+  '٣': '3',
+  '٤': '4',
+  '٥': '5',
+  '٦': '6',
+  '٧': '7',
+  '٨': '8',
+  '٩': '9',
+  '۰': '0',
+  '۱': '1',
+  '۲': '2',
+  '۳': '3',
+  '۴': '4',
+  '۵': '5',
+  '۶': '6',
+  '۷': '7',
+  '۸': '8',
+  '۹': '9',
+};
+
+export function normalizeArabicDigits(input: string): string {
+  return input.replace(/[٠-٩۰-۹]/g, (ch) => ARABIC_INDIC_DIGITS[ch] ?? ch);
+}
+
+/**
+ * Extracts the numeric company code from a stock symbol (e.g. "2222.SR" -> 2222, "1120" -> 1120).
+ * Returns null for purely alphabetic tickers like "AAPL" or "SCHD".
+ */
+export function extractCompanyNumber(symbol: string): number | null {
+  const normalized = normalizeArabicDigits(String(symbol ?? '')).trim().toUpperCase();
+  const match = normalized.match(/^(\d+)(?:\.[A-Z]+)?$/);
+  if (!match) return null;
+  const num = Number(match[1]);
+  return Number.isFinite(num) ? num : null;
+}
+
+/**
+ * Sorts portfolio symbols by company number ascending (e.g. 1120.SR < 1150.SR < 2010.SR < 2222.SR < 7010.SR).
+ * Numeric company codes appear first in ascending numeric order, followed by alphabetic tickers A-Z.
+ */
+export function compareSymbolsByCompanyNumber(aSymbol: string, bSymbol: string): number {
+  const numA = extractCompanyNumber(aSymbol);
+  const numB = extractCompanyNumber(bSymbol);
+
+  if (numA !== null && numB !== null) {
+    if (numA !== numB) return numA - numB;
+    return aSymbol.localeCompare(bSymbol, 'en', { numeric: true, sensitivity: 'base' });
+  }
+  if (numA !== null) return -1;
+  if (numB !== null) return 1;
+
+  return aSymbol.localeCompare(bSymbol, 'en', { numeric: true, sensitivity: 'base' });
+}
+
+/**
+ * Returns the 4-digit company code once the user completes the 4th digit (Western or Arabic-Indic),
+ * or null if the input is not an exact 4-digit company number.
+ */
+export function extractAutoLookupCode(input: string): string | null {
+  const normalized = normalizeArabicDigits(String(input ?? '')).trim();
+  if (/^\d{4}$/.test(normalized)) {
+    return normalized;
+  }
+  return null;
+}
+
 export function toSar(amount: number, currency: CurrencyCode): number {
   if (!Number.isFinite(amount)) return 0;
   return currency === 'USD' ? amount * USD_TO_SAR : amount;
@@ -293,7 +362,7 @@ export function calculatePortfolioSummary(
       weightPercent:
         totalMarketValueSar > 0 ? round2((h.marketValueSar / totalMarketValueSar) * 100) : 0,
     }))
-    .sort((a, b) => b.marketValueSar - a.marketValueSar);
+    .sort((a, b) => compareSymbolsByCompanyNumber(a.asset.symbol, b.asset.symbol));
 
   const totalProfitPoolInflow = round2(totalDividendsReceivedSar + totalRealizedGainsSar);
   const availableProfitPoolSar = round2(

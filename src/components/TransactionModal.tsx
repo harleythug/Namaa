@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Gift, Loader2, Search, Wallet, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CheckCircle2, Gift, Loader2, Wallet, X } from 'lucide-react';
 import type {
   CurrencyCode,
   FundingSource,
@@ -10,7 +10,15 @@ import type {
   WatchlistItem,
 } from '../types/portfolio';
 import { POPULAR_STOCKS_CATALOG } from '../data/seedPortfolio';
-import { computeBuySplit, formatSar, formatShares, toSar } from '../utils/portfolioMath';
+import {
+  compareSymbolsByCompanyNumber,
+  computeBuySplit,
+  extractAutoLookupCode,
+  formatSar,
+  formatShares,
+  normalizeArabicDigits,
+  toSar,
+} from '../utils/portfolioMath';
 import { lookupStockByQuery } from '../services/api';
 import { Money, SharesDisplay } from './Formatters';
 
@@ -43,12 +51,13 @@ export function TransactionModal({
   onSubmit,
 }: TransactionModalProps) {
   const [txType, setTxType] = useState<TransactionType>(initialType);
-  const [stockMode, setStockMode] = useState<'existing' | 'new'>('existing');
+  const [stockMode, setStockMode] = useState<'existing' | 'new'>('new');
   const [selectedSymbol, setSelectedSymbol] = useState<string>('');
 
   // New stock fields
   const [lookupInput, setLookupInput] = useState('');
   const [isLookingUp, setIsLookingUp] = useState(false);
+  const [lookupSuccess, setLookupSuccess] = useState(false);
   const [lookupFeedback, setLookupFeedback] = useState<string | null>(null);
   const [newSymbol, setNewSymbol] = useState('');
   const [newName, setNewName] = useState('');
@@ -77,12 +86,38 @@ export function TransactionModal({
   const [bonusRatioPer, setBonusRatioPer] = useState('4');
   const [splitFactorStr, setSplitFactorStr] = useState('10');
 
+  const lookupRequestIdRef = useRef(0);
+  const lastLookedUpQueryRef = useRef('');
+
+  const sortedAssets = useMemo(
+    () => [...assets].sort((a, b) => compareSymbolsByCompanyNumber(a.symbol, b.symbol)),
+    [assets]
+  );
+
+  const resetNewStockFields = useCallback(() => {
+    setLookupInput('');
+    setIsLookingUp(false);
+    setLookupSuccess(false);
+    setLookupFeedback(null);
+    setNewSymbol('');
+    setNewName('');
+    setNewSector('عام');
+    setNewMarket('TADAWUL');
+    setNewCurrency('SAR');
+    setNewYield('4.0');
+    setNewZakatStatus('company_pays');
+    setNewZakatNote('');
+    setNewPurification(0);
+    setNewDividendMonths([]);
+    lastLookedUpQueryRef.current = '';
+    lookupRequestIdRef.current += 1;
+  }, []);
+
   useEffect(() => {
     if (!isOpen) return;
     setTxType(initialType);
     setFormError(null);
-    setLookupFeedback(null);
-    setLookupInput('');
+    resetNewStockFields();
     setDate(new Date().toISOString().slice(0, 10));
     setNote('');
     setSharesStr('');
@@ -94,7 +129,7 @@ export function TransactionModal({
 
     // If opened from Watchlist "شراء وإضافة للمحفظة"
     if (prefillWatchlistItem) {
-      const existing = assets.find(
+      const existing = sortedAssets.find(
         (a) => a.symbol.toUpperCase() === prefillWatchlistItem.symbol.toUpperCase()
       );
       if (existing) {
@@ -117,17 +152,22 @@ export function TransactionModal({
         setPriceStr(String(prefillWatchlistItem.currentPrice));
         setLookupFeedback(`تم تحويل ${prefillWatchlistItem.name} من قائمة المتابعة بسعره الحالي.`);
       }
+    } else if (initialType === 'buy' && !initialSymbol) {
+      // General "شراء أسهم" always opens as a fresh new buy operation ready for a 4-digit company number
+      setStockMode('new');
+      setSelectedSymbol(sortedAssets[0]?.symbol ?? '');
+      setPriceStr('');
     } else {
-      const hasExisting = assets.length > 0;
+      const hasExisting = sortedAssets.length > 0;
       const defaultSym =
-        initialSymbol && assets.some((a) => a.symbol === initialSymbol)
+        initialSymbol && sortedAssets.some((a) => a.symbol === initialSymbol)
           ? initialSymbol
-          : assets[0]?.symbol ?? '';
+          : sortedAssets[0]?.symbol ?? '';
 
       if (hasExisting) {
         setStockMode('existing');
         setSelectedSymbol(defaultSym);
-        const asset = assets.find((a) => a.symbol === defaultSym);
+        const asset = sortedAssets.find((a) => a.symbol === defaultSym);
         setPriceStr(asset ? String(asset.currentPrice) : '');
       } else {
         setStockMode('new');
@@ -148,16 +188,83 @@ export function TransactionModal({
     initialSymbol,
     preferProfits,
     prefillWatchlistItem,
-    assets,
+    sortedAssets,
     availableProfitPoolSar,
+    resetNewStockFields,
   ]);
+
+  const performSmartLookup = useCallback(async (rawQuery: string) => {
+    const query = normalizeArabicDigits(rawQuery).trim();
+    if (!query) return;
+
+    const normalizedKey = query.toUpperCase();
+    lastLookedUpQueryRef.current = normalizedKey;
+    const reqId = ++lookupRequestIdRef.current;
+
+    setIsLookingUp(true);
+    setLookupSuccess(false);
+    setLookupFeedback(null);
+
+    try {
+      const result = await lookupStockByQuery(query);
+      if (reqId !== lookupRequestIdRef.current) return;
+
+      setNewSymbol(result.symbol);
+      setNewName(result.name);
+      setNewSector(result.sector);
+      setNewMarket(result.market);
+      setNewCurrency(result.currency);
+      setNewYield(String(result.dividendYieldPercent));
+      setNewZakatStatus(result.zakatStatus);
+      setNewZakatNote(result.zakatNote);
+      setNewPurification(result.purificationRatioPercent ?? 0);
+      setNewDividendMonths(result.dividendMonths ?? []);
+      setPriceStr(String(result.currentPrice));
+      setLookupSuccess(true);
+      const zakatLabel =
+        result.zakatStatus === 'company_pays'
+          ? 'ملاحظة الزكاة: الشركة تدفع الزكاة.'
+          : 'ملاحظة الزكاة: الشركة لا تدفع الزكاة.';
+      setLookupFeedback(
+        `تم جلب سعر ${result.name} (${result.symbol}) تلقائياً: ${result.currentPrice} ${
+          result.currency === 'USD' ? '$' : 'ر.س'
+        } من ${result.sourceName}. ${zakatLabel} ${result.zakatNote}`
+      );
+    } catch (err) {
+      if (reqId !== lookupRequestIdRef.current) return;
+      setLookupSuccess(false);
+      setLookupFeedback(err instanceof Error ? err.message : 'تعذر البحث عن السهم حالياً.');
+    } finally {
+      if (reqId === lookupRequestIdRef.current) {
+        setIsLookingUp(false);
+      }
+    }
+  }, []);
+
+  // Automatic lookup for non-numeric queries (e.g., US tickers like AAPL or Arabic company names) after a short pause
+  useEffect(() => {
+    if (!isOpen || stockMode !== 'new' || txType !== 'buy') return;
+    const trimmed = normalizeArabicDigits(lookupInput).trim();
+    if (!trimmed) return;
+
+    // 4-digit Tadawul company numbers are triggered immediately inside onChange; skip debounce for digits-only input
+    if (/^\d+$/.test(trimmed)) return;
+    if (trimmed.length < 2) return;
+    if (trimmed.toUpperCase() === lastLookedUpQueryRef.current) return;
+
+    const timer = window.setTimeout(() => {
+      void performSmartLookup(trimmed);
+    }, 650);
+
+    return () => window.clearTimeout(timer);
+  }, [isOpen, stockMode, txType, lookupInput, performSmartLookup]);
 
   const activeAsset = useMemo(() => {
     if (stockMode === 'existing') {
-      return assets.find((a) => a.symbol === selectedSymbol) ?? null;
+      return sortedAssets.find((a) => a.symbol === selectedSymbol) ?? null;
     }
     return null;
-  }, [stockMode, assets, selectedSymbol]);
+  }, [stockMode, sortedAssets, selectedSymbol]);
 
   const activeCurrency: CurrencyCode =
     stockMode === 'existing' ? activeAsset?.currency ?? 'SAR' : newCurrency;
@@ -189,14 +296,27 @@ export function TransactionModal({
 
   const handleSelectExisting = (sym: string) => {
     setSelectedSymbol(sym);
-    const asset = assets.find((a) => a.symbol === sym);
+    const asset = sortedAssets.find((a) => a.symbol === sym);
     if (asset) {
       setPriceStr(String(asset.currentPrice));
     }
   };
 
+  const handleLookupInputChange = (rawValue: string) => {
+    setLookupInput(rawValue);
+    setLookupSuccess(false);
+
+    const fourDigitCode = extractAutoLookupCode(rawValue);
+    if (fourDigitCode && fourDigitCode !== lastLookedUpQueryRef.current) {
+      void performSmartLookup(fourDigitCode);
+    } else if (!rawValue.trim()) {
+      lastLookedUpQueryRef.current = '';
+      setLookupFeedback(null);
+    }
+  };
+
   const handlePickCatalog = (item: (typeof POPULAR_STOCKS_CATALOG)[number]) => {
-    const existing = assets.find((a) => a.symbol === item.symbol);
+    const existing = sortedAssets.find((a) => a.symbol === item.symbol);
     if (existing) {
       setStockMode('existing');
       setSelectedSymbol(existing.symbol);
@@ -204,6 +324,8 @@ export function TransactionModal({
       setLookupFeedback(`تم اختيار ${existing.name} المسجل مسبقاً في محفظتك.`);
       return;
     }
+    setLookupInput(item.symbol.replace('.SR', ''));
+    lastLookedUpQueryRef.current = item.symbol.replace('.SR', '').toUpperCase();
     setNewSymbol(item.symbol);
     setNewName(item.name);
     setNewSector(item.sector);
@@ -215,48 +337,12 @@ export function TransactionModal({
     setNewPurification(item.purificationRatioPercent ?? 0);
     setNewDividendMonths(item.dividendMonths ?? []);
     setPriceStr(String(item.currentPrice));
+    setLookupSuccess(true);
     setLookupFeedback(
       `تم تعبئة بيانات ${item.name} — ${
         item.zakatStatus === 'company_pays' ? 'الشركة تدفع الزكاة.' : 'الشركة لا تدفع الزكاة.'
       }`
     );
-  };
-
-  const handleSmartLookup = async () => {
-    const query = lookupInput.trim();
-    if (!query) {
-      setLookupFeedback('اكتب اسم الشركة أو رمز السهم أولاً (مثل: سابك أو 2010 أو AAPL).');
-      return;
-    }
-    setIsLookingUp(true);
-    setLookupFeedback(null);
-    try {
-      const result = await lookupStockByQuery(query);
-      setNewSymbol(result.symbol);
-      setNewName(result.name);
-      setNewSector(result.sector);
-      setNewMarket(result.market);
-      setNewCurrency(result.currency);
-      setNewYield(String(result.dividendYieldPercent));
-      setNewZakatStatus(result.zakatStatus);
-      setNewZakatNote(result.zakatNote);
-      setNewPurification(result.purificationRatioPercent ?? 0);
-      setNewDividendMonths(result.dividendMonths ?? []);
-      setPriceStr(String(result.currentPrice));
-      const zakatLabel =
-        result.zakatStatus === 'company_pays'
-          ? 'ملاحظة الزكاة: الشركة تدفع الزكاة.'
-          : 'ملاحظة الزكاة: الشركة لا تدفع الزكاة.';
-      setLookupFeedback(
-        `تم جلب سعر ${result.name} (${result.symbol}): ${result.currentPrice} ${
-          result.currency === 'USD' ? '$' : 'ر.س'
-        } من ${result.sourceName}. ${zakatLabel} ${result.zakatNote}`
-      );
-    } catch (err) {
-      setLookupFeedback(err instanceof Error ? err.message : 'تعذر البحث عن السهم حالياً.');
-    } finally {
-      setIsLookingUp(false);
-    }
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -480,8 +566,16 @@ export function TransactionModal({
                   onClick={() => {
                     setTxType(tab.id);
                     setFormError(null);
-                    if (tab.id !== 'buy' && assets.length > 0) {
+                    if (tab.id === 'buy') {
+                      setStockMode('new');
+                      resetNewStockFields();
+                      setPriceStr('');
+                    } else if (sortedAssets.length > 0) {
                       setStockMode('existing');
+                      const fallbackSym = selectedSymbol || sortedAssets[0].symbol;
+                      setSelectedSymbol(fallbackSym);
+                      const asset = sortedAssets.find((a) => a.symbol === fallbackSym);
+                      if (asset) setPriceStr(String(asset.currentPrice));
                     }
                   }}
                   className={`min-h-[40px] rounded-lg px-2 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
@@ -499,64 +593,94 @@ export function TransactionModal({
           {/* Company Selector / Add New Stock */}
           <div className="space-y-3">
             <div className="flex items-center justify-between">
-              <label htmlFor="stock-select" className="text-xs font-semibold text-slate-700">
+              <label
+                htmlFor={stockMode === 'existing' ? 'stock-select' : 'smart-lookup'}
+                className="text-xs font-semibold text-slate-700"
+              >
                 الشركة / السهم
               </label>
-              {txType === 'buy' && assets.length > 0 && (
+              {txType === 'buy' && sortedAssets.length > 0 && (
                 <button
                   type="button"
-                  onClick={() => setStockMode(stockMode === 'existing' ? 'new' : 'existing')}
+                  onClick={() => {
+                    if (stockMode === 'existing') {
+                      setStockMode('new');
+                      resetNewStockFields();
+                      setPriceStr('');
+                    } else {
+                      setStockMode('existing');
+                      const sym = selectedSymbol || sortedAssets[0].symbol;
+                      setSelectedSymbol(sym);
+                      const asset = sortedAssets.find((a) => a.symbol === sym);
+                      if (asset) setPriceStr(String(asset.currentPrice));
+                    }
+                  }}
                   className="text-xs font-semibold text-[#0F5132] hover:underline"
                 >
-                  {stockMode === 'existing' ? '+ إضافة شركة جديدة للمحفظة' : 'اختيار من شركاتي الحالية'}
+                  {stockMode === 'existing' ? '+ عملية شراء جديدة برقم الشركة' : 'اختيار من شركاتي الحالية'}
                 </button>
               )}
             </div>
 
-            {stockMode === 'existing' && assets.length > 0 ? (
+            {stockMode === 'existing' && sortedAssets.length > 0 ? (
               <select
                 id="stock-select"
                 value={selectedSymbol}
                 onChange={(e) => handleSelectExisting(e.target.value)}
                 className="min-h-[44px] w-full rounded-xl border border-stone-200 bg-white px-3.5 py-2 text-sm text-slate-900 focus:border-[#0F5132] focus:outline-none"
               >
-                {assets.map((asset) => (
+                {sortedAssets.map((asset) => (
                   <option key={asset.symbol} value={asset.symbol}>
-                    {asset.name} ({asset.symbol}) — السعر الحالي {formatSar(asset.currentPrice)}{' '}
-                    {asset.currency === 'USD' ? '$' : 'ر.س'}
+                    {asset.symbol.replace('.SR', '')} — {asset.name} ({formatSar(asset.currentPrice)}{' '}
+                    {asset.currency === 'USD' ? '$' : 'ر.س'})
                   </option>
                 ))}
               </select>
             ) : (
               <div className="space-y-3 rounded-xl border border-stone-200 bg-stone-50/70 p-3.5">
-                {/* Smart AI Lookup */}
+                {/* Auto Lookup on 4th Digit */}
                 <div className="space-y-1.5">
                   <label htmlFor="smart-lookup" className="block text-xs font-medium text-slate-700">
-                    بحث ذكي لجلب السعر وبيانات الشركة من المصادر الموثوقة
+                    رقم الشركة (يُجلب السعر وبيانات الشركة تلقائياً فور اكتمال الرقم الرابع)
                   </label>
-                  <div className="flex gap-2">
+                  <div className="relative">
                     <input
                       id="smart-lookup"
                       type="text"
+                      inputMode="text"
                       value={lookupInput}
-                      onChange={(e) => setLookupInput(e.target.value)}
-                      placeholder="اكتب مثلاً: سابك، المراعي، 2010، أو AAPL"
-                      className="min-h-[42px] flex-1 rounded-xl border border-stone-200 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0F5132] focus:outline-none"
+                      onChange={(e) => handleLookupInputChange(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && lookupInput.trim()) {
+                          e.preventDefault();
+                          void performSmartLookup(lookupInput);
+                        }
+                      }}
+                      placeholder="اكتب رقم الشركة من 4 أرقام مثل: 2010 أو 2222 أو AAPL"
+                      className="min-h-[44px] w-full rounded-xl border border-stone-200 bg-white pr-3.5 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0F5132] focus:outline-none"
                     />
-                    <button
-                      type="button"
-                      onClick={handleSmartLookup}
-                      disabled={isLookingUp}
-                      className="inline-flex min-h-[42px] shrink-0 items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
+                    <div
+                      aria-live="polite"
+                      className="pointer-events-none absolute left-3 top-1/2 flex -translate-y-1/2 items-center"
                     >
                       {isLookingUp ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      ) : (
-                        <Search className="h-4 w-4" />
-                      )}
-                      <span>جلب السعر</span>
-                    </button>
+                        <Loader2
+                          aria-label="جاري جلب السعر تلقائياً"
+                          className="h-4 w-4 animate-spin text-[#0F5132]"
+                        />
+                      ) : lookupSuccess ? (
+                        <CheckCircle2
+                          aria-label="تم جلب السعر تلقائياً"
+                          className="h-4 w-4 text-[#0F5132]"
+                        />
+                      ) : null}
+                    </div>
                   </div>
+                  {isLookingUp && (
+                    <p className="text-xs font-medium text-slate-600">
+                      جاري جلب السعر وبيانات الشركة تلقائياً...
+                    </p>
+                  )}
                   {lookupFeedback && (
                     <p className="text-xs font-medium text-emerald-900">{lookupFeedback}</p>
                   )}
@@ -590,7 +714,15 @@ export function TransactionModal({
                       id="new-symbol"
                       type="text"
                       value={newSymbol}
-                      onChange={(e) => setNewSymbol(e.target.value)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setNewSymbol(val);
+                        const fourDigit = extractAutoLookupCode(val);
+                        if (fourDigit && fourDigit !== lastLookedUpQueryRef.current) {
+                          setLookupInput(fourDigit);
+                          void performSmartLookup(fourDigit);
+                        }
+                      }}
                       placeholder="مثال: 2010.SR أو AAPL"
                       className="min-h-[40px] w-full rounded-xl border border-stone-200 bg-white px-3 text-sm font-mono num-ltr"
                     />
