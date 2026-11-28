@@ -1,0 +1,217 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  calculatePortfolioSummary,
+  computeBuySplit,
+  projectDividendSnowball,
+} from './portfolioMath';
+import type { PortfolioTransaction, StockAsset } from '../types/portfolio';
+
+test('user exact example: 100 shares bought with own capital + 50 profit -> 50 free shares in company B = 150 shares, 100 cost, 150 market value', () => {
+  const assets: StockAsset[] = [
+    {
+      symbol: 'COMP-A',
+      name: 'الشركة الأولى',
+      sector: 'الطاقة',
+      market: 'TADAWUL',
+      currency: 'SAR',
+      currentPrice: 1,
+      changePercent: 0,
+      dividendYieldPercent: 5,
+    },
+    {
+      symbol: 'COMP-B',
+      name: 'الشركة الثانية',
+      sector: 'المصارف',
+      market: 'TADAWUL',
+      currency: 'SAR',
+      currentPrice: 1,
+      changePercent: 0,
+      dividendYieldPercent: 4,
+    },
+  ];
+
+  const transactions: PortfolioTransaction[] = [
+    {
+      id: 'tx-1',
+      date: '2026-01-01',
+      type: 'buy',
+      symbol: 'COMP-A',
+      shares: 100,
+      pricePerShare: 1,
+      totalAmountSar: 100,
+      fundingSource: 'capital',
+      capitalFundedAmountSar: 100,
+      profitFundedAmountSar: 0,
+    },
+    {
+      id: 'tx-2',
+      date: '2026-03-01',
+      type: 'dividend',
+      symbol: 'COMP-A',
+      totalAmountSar: 50,
+    },
+    {
+      id: 'tx-3',
+      date: '2026-03-05',
+      type: 'buy',
+      symbol: 'COMP-B',
+      shares: 50,
+      pricePerShare: 1,
+      totalAmountSar: 50,
+      fundingSource: 'profits',
+      capitalFundedAmountSar: 0,
+      profitFundedAmountSar: 50,
+    },
+  ];
+
+  const summary = calculatePortfolioSummary(assets, transactions);
+
+  assert.equal(summary.totalSharesCount, 150);
+  assert.equal(summary.totalCapitalSharesCount, 100);
+  assert.equal(summary.totalProfitFundedSharesCount, 50);
+  assert.equal(summary.totalOutOfPocketCostSar, 100);
+  assert.equal(summary.totalMarketValueSar, 150);
+  assert.equal(summary.totalFreeSharesMarketValueSar, 50);
+  assert.equal(summary.availableProfitPoolSar, 0);
+  assert.equal(summary.netGainSar, 50);
+  assert.equal(summary.netGainPercent, 50);
+
+  const compB = summary.holdings.find((h) => h.asset.symbol === 'COMP-B');
+  assert.ok(compB);
+  assert.equal(compB.outOfPocketCostSar, 0);
+  assert.equal(compB.profitFundedShares, 50);
+  assert.equal(compB.marketValueSar, 50);
+  assert.equal(compB.effectiveCostPerShareSar, 0);
+  assert.equal(compB.freeShareRatioPercent, 100);
+  assert.equal(compB.returnOnOutOfPocketPercent, null);
+});
+
+test('reinvesting dividends into the same stock lowers effective out-of-pocket cost per share', () => {
+  const assets: StockAsset[] = [
+    {
+      symbol: '2222.SR',
+      name: 'أرامكو السعودية',
+      sector: 'الطاقة',
+      market: 'TADAWUL',
+      currency: 'SAR',
+      currentPrice: 30,
+      changePercent: 0.5,
+      dividendYieldPercent: 6.2,
+    },
+  ];
+
+  const transactions: PortfolioTransaction[] = [
+    {
+      id: '1',
+      date: '2025-01-10',
+      type: 'buy',
+      symbol: '2222.SR',
+      shares: 100,
+      pricePerShare: 30,
+      totalAmountSar: 3000,
+      fundingSource: 'capital',
+      capitalFundedAmountSar: 3000,
+      profitFundedAmountSar: 0,
+    },
+    {
+      id: '2',
+      date: '2025-06-10',
+      type: 'dividend',
+      symbol: '2222.SR',
+      totalAmountSar: 600,
+    },
+    {
+      id: '3',
+      date: '2025-06-12',
+      type: 'buy',
+      symbol: '2222.SR',
+      shares: 20,
+      pricePerShare: 30,
+      totalAmountSar: 600,
+      fundingSource: 'profits',
+      capitalFundedAmountSar: 0,
+      profitFundedAmountSar: 600,
+    },
+  ];
+
+  const summary = calculatePortfolioSummary(assets, transactions);
+  const aramco = summary.holdings[0];
+
+  assert.equal(aramco.totalShares, 120);
+  assert.equal(aramco.outOfPocketCostSar, 3000);
+  assert.equal(aramco.effectiveCostPerShareSar, 25);
+  assert.equal(aramco.marketValueSar, 3600);
+  assert.equal(aramco.freeSharesMarketValueSar, 600);
+});
+
+test('mixed funding splits shares proportionally between own capital and profits', () => {
+  const split = computeBuySplit({
+    shares: 100,
+    pricePerShare: 10,
+    currency: 'SAR',
+    fundingSource: 'mixed',
+    customProfitAmountSar: 400,
+  });
+
+  assert.equal(split.totalAmountSar, 1000);
+  assert.equal(split.profitFundedAmountSar, 400);
+  assert.equal(split.capitalFundedAmountSar, 600);
+  assert.equal(split.profitFundedShares, 40);
+  assert.equal(split.capitalShares, 60);
+});
+
+test('live price update changes market value without altering out-of-pocket cost', () => {
+  const assets: StockAsset[] = [
+    {
+      symbol: '1120.SR',
+      name: 'مصرف الراجحي',
+      sector: 'المصارف',
+      market: 'TADAWUL',
+      currency: 'SAR',
+      currentPrice: 100,
+      changePercent: 1.5,
+      dividendYieldPercent: 3.1,
+    },
+  ];
+  const transactions: PortfolioTransaction[] = [
+    {
+      id: '1',
+      date: '2026-01-01',
+      type: 'buy',
+      symbol: '1120.SR',
+      shares: 10,
+      pricePerShare: 80,
+      totalAmountSar: 800,
+      fundingSource: 'capital',
+      capitalFundedAmountSar: 800,
+      profitFundedAmountSar: 0,
+    },
+  ];
+
+  const before = calculatePortfolioSummary(assets, transactions);
+  assert.equal(before.totalOutOfPocketCostSar, 800);
+  assert.equal(before.totalMarketValueSar, 1000);
+
+  const updatedAssets = [{ ...assets[0], currentPrice: 110 }];
+  const after = calculatePortfolioSummary(updatedAssets, transactions);
+  assert.equal(after.totalOutOfPocketCostSar, 800);
+  assert.equal(after.totalMarketValueSar, 1100);
+});
+
+test('dividend snowball projection compounds free shares over years', () => {
+  const points = projectDividendSnowball({
+    initialOutOfPocketSar: 10000,
+    initialMarketValueSar: 12000,
+    initialFreeSharesValueSar: 2000,
+    monthlyContributionSar: 500,
+    dividendYieldPercent: 5,
+    annualPriceGrowthPercent: 4,
+    years: 5,
+  });
+
+  assert.equal(points.length, 6);
+  assert.equal(points[0].outOfPocketCapital, 10000);
+  assert.ok(points[5].freeSharesValue > points[0].freeSharesValue);
+  assert.ok(points[5].totalPortfolioValue > points[5].outOfPocketCapital);
+});

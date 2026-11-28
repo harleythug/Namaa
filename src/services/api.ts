@@ -1,0 +1,135 @@
+import type {
+  AiAnalysisResponse,
+  LivePriceRefreshResponse,
+  PortfolioSummary,
+  StockAsset,
+  StockLookupResponse,
+} from '../types/portfolio';
+
+export async function refreshLivePrices(
+  assets: StockAsset[]
+): Promise<LivePriceRefreshResponse> {
+  const response = await fetch('/api/prices/refresh', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      symbols: assets.map((a) => ({
+        symbol: a.symbol,
+        name: a.name,
+        market: a.market,
+        currency: a.currency,
+      })),
+    }),
+  });
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(data.error || 'تعذر تحديث الأسعار من المصادر الموثوقة حالياً.');
+  }
+  return data as LivePriceRefreshResponse;
+}
+
+export async function lookupStockByQuery(query: string): Promise<StockLookupResponse> {
+  const response = await fetch('/api/stocks/lookup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query }),
+  });
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(data.error || 'تعذر العثور على بيانات هذا السهم.');
+  }
+  return data as StockLookupResponse;
+}
+
+export async function askInvestmentAdvisor(
+  question: string,
+  summary: PortfolioSummary
+): Promise<AiAnalysisResponse> {
+  const portfolioContext = {
+    totalMarketValueSar: summary.totalMarketValueSar,
+    totalOutOfPocketCostSar: summary.totalOutOfPocketCostSar,
+    totalFreeSharesMarketValueSar: summary.totalFreeSharesMarketValueSar,
+    freePortfolioPercent: summary.freePortfolioPercent,
+    availableProfitPoolSar: summary.availableProfitPoolSar,
+    totalDividendsReceivedSar: summary.totalDividendsReceivedSar,
+    estimatedAnnualDividendSar: summary.estimatedAnnualDividendSar,
+    netGainSar: summary.netGainSar,
+    netGainPercent: summary.netGainPercent,
+    holdings: summary.holdings.map((h) => ({
+      symbol: h.asset.symbol,
+      name: h.asset.name,
+      sector: h.asset.sector,
+      totalShares: h.totalShares,
+      capitalShares: h.capitalShares,
+      profitFundedFreeShares: h.profitFundedShares,
+      outOfPocketCostSar: h.outOfPocketCostSar,
+      effectiveCostPerShareSar: h.effectiveCostPerShareSar,
+      currentPriceSar: h.marketPriceSar,
+      marketValueSar: h.marketValueSar,
+      weightPercent: h.weightPercent,
+      dividendYieldPercent: h.asset.dividendYieldPercent,
+    })),
+  };
+
+  const response = await fetch('/api/ai/analyze', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ question, portfolioContext }),
+  });
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(data.error || 'تعذر الاتصال بالمستشار الاستثماري حالياً.');
+  }
+  return data as AiAnalysisResponse;
+}
+
+export interface StatementParseApiResponse {
+  brokerName: string;
+  statementKind: 'transaction_history' | 'holdings_snapshot';
+  summaryNote: string;
+  periodsCovered?: string[];
+  duplicateFilesSkipped?: number;
+  uniqueStatementsCount?: number;
+  holdingsCount?: number;
+  events: Array<{
+    id?: string;
+    date: string;
+    type: 'deposit' | 'withdrawal' | 'dividend' | 'buy' | 'sell';
+    symbol?: string;
+    name?: string;
+    sector?: string;
+    market?: 'TADAWUL' | 'US';
+    currency?: 'SAR' | 'USD';
+    shares?: number;
+    pricePerShare?: number;
+    currentMarketPrice?: number;
+    totalAmountSar: number;
+    note?: string;
+    isOpeningBalance?: boolean;
+  }>;
+}
+
+export async function parseStatementWithAi(payload: {
+  mode: 'files' | 'file' | 'text';
+  fileName?: string;
+  mimeType?: string;
+  base64Data?: string;
+  files?: Array<{ fileName: string; mimeType: string; base64Data: string }>;
+  text?: string;
+}): Promise<StatementParseApiResponse> {
+  const response = await fetch('/api/statements/parse', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(data.error || 'تعذر تحليل كشف الحساب حالياً.');
+  }
+  return data as StatementParseApiResponse;
+}
+

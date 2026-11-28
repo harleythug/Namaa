@@ -1,0 +1,392 @@
+import type {
+  CurrencyCode,
+  FundingSource,
+  HoldingPosition,
+  PortfolioSummary,
+  PortfolioTransaction,
+  StockAsset,
+} from '../types/portfolio';
+
+export const USD_TO_SAR = 3.75;
+
+export function toSar(amount: number, currency: CurrencyCode): number {
+  if (!Number.isFinite(amount)) return 0;
+  return currency === 'USD' ? amount * USD_TO_SAR : amount;
+}
+
+export interface BuySplitResult {
+  totalAmountSar: number;
+  capitalFundedAmountSar: number;
+  profitFundedAmountSar: number;
+  capitalShares: number;
+  profitFundedShares: number;
+}
+
+/**
+ * Splits a stock purchase into out-of-pocket capital vs profit-funded (free) shares.
+ * Shares acquired from profits carry 0 SAR out-of-pocket cost while adding full market value.
+ */
+export function computeBuySplit(params: {
+  shares: number;
+  pricePerShare: number;
+  currency: CurrencyCode;
+  fundingSource: FundingSource;
+  customProfitAmountSar?: number;
+}): BuySplitResult {
+  const safeShares = Math.max(0, params.shares);
+  const safePrice = Math.max(0, params.pricePerShare);
+  const totalAmountSar = round2(toSar(safeShares * safePrice, params.currency));
+
+  if (totalAmountSar <= 0 || safeShares <= 0) {
+    return {
+      totalAmountSar: 0,
+      capitalFundedAmountSar: 0,
+      profitFundedAmountSar: 0,
+      capitalShares: 0,
+      profitFundedShares: 0,
+    };
+  }
+
+  let profitFundedAmountSar = 0;
+  let capitalFundedAmountSar = totalAmountSar;
+
+  if (params.fundingSource === 'profits') {
+    profitFundedAmountSar = totalAmountSar;
+    capitalFundedAmountSar = 0;
+  } else if (params.fundingSource === 'mixed') {
+    const requestedProfit = Math.max(0, params.customProfitAmountSar ?? 0);
+    profitFundedAmountSar = round2(Math.min(totalAmountSar, requestedProfit));
+    capitalFundedAmountSar = round2(Math.max(0, totalAmountSar - profitFundedAmountSar));
+  }
+
+  const profitRatio = totalAmountSar > 0 ? profitFundedAmountSar / totalAmountSar : 0;
+  const profitFundedShares = round4(safeShares * profitRatio);
+  const capitalShares = round4(Math.max(0, safeShares - profitFundedShares));
+
+  return {
+    totalAmountSar,
+    capitalFundedAmountSar,
+    profitFundedAmountSar,
+    capitalShares,
+    profitFundedShares,
+  };
+}
+
+interface HoldingAccumulator {
+  totalShares: number;
+  capitalShares: number;
+  profitFundedShares: number;
+  outOfPocketCostSar: number;
+  profitReinvestedCostSar: number;
+  dividendsReceivedSar: number;
+}
+
+/**
+ * Computes complete long-term portfolio accounting with "Free Profit-Funded Shares" tracking:
+ * - Out-of-pocket cost only increases when buying with investor's own capital.
+ * - Buying shares using received dividends/profits adds 0 SAR to out-of-pocket cost,
+ *   marks those shares as profit-funded (free), and adds their full market value to portfolio value.
+ */
+export function calculatePortfolioSummary(
+  assets: StockAsset[],
+  transactions: PortfolioTransaction[]
+): PortfolioSummary {
+  const assetMap = new Map<string, StockAsset>();
+  for (const asset of assets) {
+    assetMap.set(asset.symbol.toUpperCase(), asset);
+  }
+
+  const accumulators = new Map<string, HoldingAccumulator>();
+  const getAcc = (symbol: string): HoldingAccumulator => {
+    const key = symbol.toUpperCase();
+    let acc = accumulators.get(key);
+    if (!acc) {
+      acc = {
+        totalShares: 0,
+        capitalShares: 0,
+        profitFundedShares: 0,
+        outOfPocketCostSar: 0,
+        profitReinvestedCostSar: 0,
+        dividendsReceivedSar: 0,
+      };
+      accumulators.set(key, acc);
+    }
+    return acc;
+  };
+
+  // Sort chronologically so sells reduce existing holdings accurately
+  const orderedTx = [...transactions].sort((a, b) => a.date.localeCompare(b.date));
+
+  let totalDividendsReceivedSar = 0;
+  let totalRealizedGainsSar = 0;
+  let totalProfitsReinvestedSar = 0;
+
+  for (const tx of orderedTx) {
+    const key = tx.symbol.toUpperCase();
+    const acc = getAcc(key);
+
+    if (tx.type === 'dividend') {
+      const amount = Math.max(0, tx.totalAmountSar);
+      acc.dividendsReceivedSar = round2(acc.dividendsReceivedSar + amount);
+      totalDividendsReceivedSar = round2(totalDividendsReceivedSar + amount);
+      continue;
+    }
+
+    if (tx.type === 'buy') {
+      const shares = Math.max(0, tx.shares ?? 0);
+      const totalSar = Math.max(0, tx.totalAmountSar);
+      if (shares <= 0) continue;
+
+      let profitAmount = 0;
+      let capitalAmount = totalSar;
+
+      if (tx.fundingSource === 'profits') {
+        profitAmount = tx.profitFundedAmountSar ?? totalSar;
+        capitalAmount = 0;
+      } else if (tx.fundingSource === 'mixed') {
+        profitAmount = Math.min(totalSar, Math.max(0, tx.profitFundedAmountSar ?? 0));
+        capitalAmount =
+          tx.capitalFundedAmountSar !== undefined
+            ? Math.max(0, tx.capitalFundedAmountSar)
+            : Math.max(0, totalSar - profitAmount);
+      } else {
+        capitalAmount = tx.capitalFundedAmountSar ?? totalSar;
+        profitAmount = 0;
+      }
+
+      const profitRatio = totalSar > 0 ? Math.min(1, profitAmount / totalSar) : 0;
+      const addedProfitShares = shares * profitRatio;
+      const addedCapitalShares = Math.max(0, shares - addedProfitShares);
+
+      acc.totalShares = round4(acc.totalShares + shares);
+      acc.capitalShares = round4(acc.capitalShares + addedCapitalShares);
+      acc.profitFundedShares = round4(acc.profitFundedShares + addedProfitShares);
+      acc.outOfPocketCostSar = round2(acc.outOfPocketCostSar + capitalAmount);
+      acc.profitReinvestedCostSar = round2(acc.profitReinvestedCostSar + profitAmount);
+
+      totalProfitsReinvestedSar = round2(totalProfitsReinvestedSar + profitAmount);
+      continue;
+    }
+
+    if (tx.type === 'sell') {
+      const sharesToSell = Math.max(0, tx.shares ?? 0);
+      if (sharesToSell <= 0 || acc.totalShares <= 0) continue;
+
+      const actualSold = Math.min(sharesToSell, acc.totalShares);
+      const sellFraction = actualSold / acc.totalShares;
+
+      const costBasisReduced = round2(acc.outOfPocketCostSar * sellFraction);
+      const profitBasisReduced = round2(acc.profitReinvestedCostSar * sellFraction);
+      const proceedsSar = Math.max(0, tx.totalAmountSar);
+      const realizedGain = Math.max(0, round2(proceedsSar - costBasisReduced));
+
+      acc.totalShares = round4(Math.max(0, acc.totalShares - actualSold));
+      acc.capitalShares = round4(Math.max(0, acc.capitalShares * (1 - sellFraction)));
+      acc.profitFundedShares = round4(Math.max(0, acc.profitFundedShares * (1 - sellFraction)));
+      acc.outOfPocketCostSar = round2(Math.max(0, acc.outOfPocketCostSar - costBasisReduced));
+      acc.profitReinvestedCostSar = round2(
+        Math.max(0, acc.profitReinvestedCostSar - profitBasisReduced)
+      );
+
+      totalRealizedGainsSar = round2(totalRealizedGainsSar + realizedGain);
+    }
+  }
+
+  // Build holding positions for all assets with > 0 shares
+  const rawHoldings: HoldingPosition[] = [];
+  let totalMarketValueSar = 0;
+  let totalOutOfPocketCostSar = 0;
+  let totalFreeSharesMarketValueSar = 0;
+  let totalCapitalSharesMarketValueSar = 0;
+  let totalSharesCount = 0;
+  let totalCapitalSharesCount = 0;
+  let totalProfitFundedSharesCount = 0;
+  let estimatedAnnualDividendSar = 0;
+
+  for (const [key, acc] of accumulators.entries()) {
+    if (acc.totalShares <= 0.00001) continue;
+    const asset: StockAsset = assetMap.get(key) ?? {
+      symbol: key,
+      name: key,
+      sector: 'أخرى',
+      market: key.endsWith('.SR') ? 'TADAWUL' : 'US',
+      currency: key.endsWith('.SR') ? 'SAR' : 'USD',
+      currentPrice: 0,
+      changePercent: 0,
+      dividendYieldPercent: 0,
+    };
+
+    const marketPriceSar = toSar(asset.currentPrice, asset.currency);
+    const marketValueSar = round2(acc.totalShares * marketPriceSar);
+    const capitalSharesMarketValueSar = round2(acc.capitalShares * marketPriceSar);
+    const freeSharesMarketValueSar = round2(acc.profitFundedShares * marketPriceSar);
+    const effectiveCostPerShareSar =
+      acc.totalShares > 0 ? round2(acc.outOfPocketCostSar / acc.totalShares) : 0;
+    const unrealizedGainVsOutOfPocketSar = round2(marketValueSar - acc.outOfPocketCostSar);
+    const returnOnOutOfPocketPercent =
+      acc.outOfPocketCostSar > 0
+        ? round2((unrealizedGainVsOutOfPocketSar / acc.outOfPocketCostSar) * 100)
+        : null;
+    const freeShareRatioPercent =
+      acc.totalShares > 0 ? round2((acc.profitFundedShares / acc.totalShares) * 100) : 0;
+
+    totalMarketValueSar = round2(totalMarketValueSar + marketValueSar);
+    totalOutOfPocketCostSar = round2(totalOutOfPocketCostSar + acc.outOfPocketCostSar);
+    totalFreeSharesMarketValueSar = round2(
+      totalFreeSharesMarketValueSar + freeSharesMarketValueSar
+    );
+    totalCapitalSharesMarketValueSar = round2(
+      totalCapitalSharesMarketValueSar + capitalSharesMarketValueSar
+    );
+    totalSharesCount = round4(totalSharesCount + acc.totalShares);
+    totalCapitalSharesCount = round4(totalCapitalSharesCount + acc.capitalShares);
+    totalProfitFundedSharesCount = round4(
+      totalProfitFundedSharesCount + acc.profitFundedShares
+    );
+    estimatedAnnualDividendSar = round2(
+      estimatedAnnualDividendSar + marketValueSar * ((asset.dividendYieldPercent || 0) / 100)
+    );
+
+    rawHoldings.push({
+      asset,
+      totalShares: acc.totalShares,
+      capitalShares: acc.capitalShares,
+      profitFundedShares: acc.profitFundedShares,
+      outOfPocketCostSar: acc.outOfPocketCostSar,
+      profitReinvestedCostSar: acc.profitReinvestedCostSar,
+      effectiveCostPerShareSar,
+      marketPriceSar: round2(marketPriceSar),
+      marketValueSar,
+      capitalSharesMarketValueSar,
+      freeSharesMarketValueSar,
+      dividendsReceivedSar: acc.dividendsReceivedSar,
+      unrealizedGainVsOutOfPocketSar,
+      returnOnOutOfPocketPercent,
+      freeShareRatioPercent,
+      weightPercent: 0,
+    });
+  }
+
+  const holdings = rawHoldings
+    .map((h) => ({
+      ...h,
+      weightPercent:
+        totalMarketValueSar > 0 ? round2((h.marketValueSar / totalMarketValueSar) * 100) : 0,
+    }))
+    .sort((a, b) => b.marketValueSar - a.marketValueSar);
+
+  const totalProfitPoolInflow = round2(totalDividendsReceivedSar + totalRealizedGainsSar);
+  const availableProfitPoolSar = round2(
+    Math.max(0, totalProfitPoolInflow - totalProfitsReinvestedSar)
+  );
+
+  const netWealthValueSar = round2(totalMarketValueSar + availableProfitPoolSar);
+  const netGainSar = round2(netWealthValueSar - totalOutOfPocketCostSar);
+  const netGainPercent =
+    totalOutOfPocketCostSar > 0
+      ? round2((netGainSar / totalOutOfPocketCostSar) * 100)
+      : 0;
+  const freePortfolioPercent =
+    totalMarketValueSar > 0
+      ? round2((totalFreeSharesMarketValueSar / totalMarketValueSar) * 100)
+      : 0;
+
+  return {
+    holdings,
+    totalSharesCount,
+    totalCapitalSharesCount,
+    totalProfitFundedSharesCount,
+    totalOutOfPocketCostSar,
+    totalMarketValueSar,
+    totalFreeSharesMarketValueSar,
+    totalCapitalSharesMarketValueSar,
+    totalDividendsReceivedSar,
+    totalRealizedGainsSar,
+    totalProfitsReinvestedSar,
+    availableProfitPoolSar,
+    netWealthValueSar,
+    netGainSar,
+    netGainPercent,
+    freePortfolioPercent,
+    estimatedAnnualDividendSar,
+  };
+}
+
+export interface SnowballProjectionPoint {
+  year: number;
+  outOfPocketCapital: number;
+  capitalSharesValue: number;
+  freeSharesValue: number;
+  totalPortfolioValue: number;
+  annualDividends: number;
+}
+
+/**
+ * Projects long-term dividend compounding ("كرة الثلج") showing how out-of-pocket capital
+ * stays disciplined while reinvested dividends accumulate free shares year after year.
+ */
+export function projectDividendSnowball(params: {
+  initialOutOfPocketSar: number;
+  initialMarketValueSar: number;
+  initialFreeSharesValueSar: number;
+  monthlyContributionSar: number;
+  dividendYieldPercent: number;
+  annualPriceGrowthPercent: number;
+  years: number;
+}): SnowballProjectionPoint[] {
+  const points: SnowballProjectionPoint[] = [];
+  let outOfPocket = Math.max(0, params.initialOutOfPocketSar);
+  let capitalValue = Math.max(0, params.initialMarketValueSar - params.initialFreeSharesValueSar);
+  let freeValue = Math.max(0, params.initialFreeSharesValueSar);
+
+  const yieldRate = Math.max(0, params.dividendYieldPercent) / 100;
+  const growthRate = Math.max(-0.2, params.annualPriceGrowthPercent) / 100;
+  const annualContribution = Math.max(0, params.monthlyContributionSar) * 12;
+
+  for (let y = 0; y <= params.years; y++) {
+    const totalValue = round2(capitalValue + freeValue);
+    const annualDividends = round2(totalValue * yieldRate);
+
+    points.push({
+      year: y,
+      outOfPocketCapital: round2(outOfPocket),
+      capitalSharesValue: round2(capitalValue),
+      freeSharesValue: round2(freeValue),
+      totalPortfolioValue: totalValue,
+      annualDividends,
+    });
+
+    // Next year compounding: all dividends buy FREE shares (0 out-of-pocket cost!)
+    const nextDividends = (capitalValue + freeValue) * yieldRate;
+    outOfPocket += annualContribution;
+    capitalValue = capitalValue * (1 + growthRate) + annualContribution;
+    freeValue = freeValue * (1 + growthRate) + nextDividends;
+  }
+
+  return points;
+}
+
+export function formatSar(value: number, showDecimals = true): string {
+  const safe = Number.isFinite(value) ? value : 0;
+  return new Intl.NumberFormat('en-US', {
+    minimumFractionDigits: showDecimals ? 2 : 0,
+    maximumFractionDigits: showDecimals ? 2 : 0,
+  }).format(safe);
+}
+
+export function formatShares(value: number): string {
+  const safe = Number.isFinite(value) ? value : 0;
+  const isWhole = Math.abs(safe - Math.round(safe)) < 0.001;
+  return new Intl.NumberFormat('en-US', {
+    minimumFractionDigits: isWhole ? 0 : 2,
+    maximumFractionDigits: isWhole ? 0 : 2,
+  }).format(safe);
+}
+
+export function round2(n: number): number {
+  return Math.round((n + Number.EPSILON) * 100) / 100;
+}
+
+export function round4(n: number): number {
+  return Math.round((n + Number.EPSILON) * 10000) / 10000;
+}
