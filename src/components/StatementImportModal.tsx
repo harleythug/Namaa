@@ -1,5 +1,4 @@
 import { useMemo, useRef, useState } from 'react';
-import * as XLSX from 'xlsx';
 import {
   AlertTriangle,
   Check,
@@ -21,7 +20,17 @@ import {
   tryParseStructuredCsv,
   type RawStatementEvent,
 } from '../utils/statementClassifier';
+import {
+  buildEventsFromManualMapping,
+  extractDelimitedSheet,
+  extractWorkbookSheets,
+  parseDelimitedTextFallback,
+  suggestMappingForSheetHeader,
+  type SpreadsheetColumnRole,
+  type SpreadsheetSheetPreview,
+} from '../utils/excelStatementParser';
 import { parseStatementWithAi } from '../services/api';
+import { ExcelColumnMapper } from './ExcelColumnMapper';
 import { Money, SharesDisplay } from './Formatters';
 
 interface StatementImportModalProps {
@@ -60,27 +69,45 @@ function readFileAsText(file: File): Promise<string> {
   });
 }
 
-function readExcelAsCsv(file: File): Promise<string> {
+function readFileAsArrayBuffer(file: File): Promise<ArrayBuffer> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
-      try {
-        const data = new Uint8Array(reader.result as ArrayBuffer);
-        const workbook = XLSX.read(data, { type: 'array' });
-        const firstSheet = workbook.SheetNames[0];
-        if (!firstSheet) {
-          reject(new Error('ملف الإكسل لا يحتوي على أي ورقة بيانات.'));
-          return;
-        }
-        const csv = XLSX.utils.sheet_to_csv(workbook.Sheets[firstSheet]);
-        resolve(csv);
-      } catch {
-        reject(new Error('تعذر قراءة ملف الإكسل. تأكد من سلامة الملف أو احفظه بصيغة CSV.'));
+      if (reader.result instanceof ArrayBuffer) {
+        resolve(reader.result);
+      } else {
+        reject(new Error('تعذر قراءة محتوى ملف الإكسل.'));
       }
     };
     reader.onerror = () => reject(new Error('تعذر قراءة ملف الإكسل.'));
     reader.readAsArrayBuffer(file);
   });
+}
+
+function isExcelFile(file: File): boolean {
+  const lower = file.name.toLowerCase();
+  return (
+    lower.endsWith('.xlsx') ||
+    lower.endsWith('.xls') ||
+    lower.endsWith('.xlsm') ||
+    lower.endsWith('.xlsb') ||
+    lower.endsWith('.ods') ||
+    file.type === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' ||
+    file.type === 'application/vnd.ms-excel' ||
+    file.type === 'application/vnd.ms-excel.sheet.macroEnabled.12'
+  );
+}
+
+function isDelimitedTextFile(file: File): boolean {
+  const lower = file.name.toLowerCase();
+  return (
+    lower.endsWith('.csv') ||
+    lower.endsWith('.tsv') ||
+    lower.endsWith('.txt') ||
+    file.type === 'text/csv' ||
+    file.type === 'text/tab-separated-values' ||
+    file.type === 'text/plain'
+  );
 }
 
 export function StatementImportModal({
@@ -90,11 +117,26 @@ export function StatementImportModal({
   onClose,
   onImportConfirm,
 }: StatementImportModalProps) {
-  const [step, setStep] = useState<'upload' | 'review'>('upload');
+  const [step, setStep] = useState<'upload' | 'map_columns' | 'review'>('upload');
   const [inputTab, setInputTab] = useState<InputTab>('file');
   const [pastedText, setPastedText] = useState('');
   const [isParsing, setIsParsing] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
+  const [parsingLabel, setParsingLabel] = useState(
+    'جاري قراءة كشف الحساب وتحليل التدفق النقدي بالذكاء الاصطناعي...'
+  );
   const [error, setError] = useState<string | null>(null);
+
+  // Interactive Excel/CSV column mapping state (Step 1.5)
+  const [mapperFileName, setMapperFileName] = useState('');
+  const [mapperSheets, setMapperSheets] = useState<SpreadsheetSheetPreview[]>([]);
+  const [mapperCompactText, setMapperCompactText] = useState('');
+  const [activeSheetIndex, setActiveSheetIndex] = useState(0);
+  const [headerRowIndex, setHeaderRowIndex] = useState(0);
+  const [mapperStatementKind, setMapperStatementKind] = useState<
+    'holdings_snapshot' | 'transaction_history'
+  >('holdings_snapshot');
+  const [columnMapping, setColumnMapping] = useState<Record<number, SpreadsheetColumnRole>>({});
 
   // Parsed state for Step 2
   const [rawEvents, setRawEvents] = useState<RawStatementEvent[]>([]);
@@ -111,6 +153,27 @@ export function StatementImportModal({
   const [excludedIds, setExcludedIds] = useState<Record<string, boolean>>({});
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const mapperExtraction = useMemo(() => {
+    const activeSheet = mapperSheets[activeSheetIndex];
+    if (!activeSheet) {
+      return {
+        events: [] as RawStatementEvent[],
+        statementKind: mapperStatementKind,
+        sheetName: '',
+        skippedRowCount: 0,
+        missingRequirementsHint: null as string | null,
+        summaryNote: '',
+      };
+    }
+    return buildEventsFromManualMapping({
+      rows: activeSheet.rows,
+      sheetName: activeSheet.name,
+      headerRowIndex,
+      statementKind: mapperStatementKind,
+      columnMapping,
+    });
+  }, [mapperSheets, activeSheetIndex, headerRowIndex, mapperStatementKind, columnMapping]);
 
   const classification = useMemo(() => {
     const initialPool = importMode === 'merge' ? currentAvailableProfitPoolSar : 0;
@@ -146,11 +209,112 @@ export function StatementImportModal({
     setStep('upload');
     setError(null);
     setIsParsing(false);
+    setMapperSheets([]);
+    setMapperCompactText('');
+    setMapperFileName('');
+    setColumnMapping({});
     setDuplicateFilesSkipped(0);
     setShowOpeningBalances(false);
     setManualOverrides({});
     setExcludedIds({});
     onClose();
+  };
+
+  const applySheetDefaults = (sheet: SpreadsheetSheetPreview) => {
+    setHeaderRowIndex(sheet.suggestedHeaderRowIndex);
+    setMapperStatementKind(sheet.suggestedStatementKind);
+    setColumnMapping({ ...sheet.suggestedMapping });
+  };
+
+  const handleSelectMapperSheet = (sheetIdx: number) => {
+    const target = mapperSheets[sheetIdx];
+    if (!target) return;
+    setActiveSheetIndex(sheetIdx);
+    applySheetDefaults(target);
+    setError(null);
+  };
+
+  const handleChangeMapperHeaderRow = (nextHeaderRow: number) => {
+    const activeSheet = mapperSheets[activeSheetIndex];
+    setHeaderRowIndex(nextHeaderRow);
+    if (activeSheet) {
+      const suggestion = suggestMappingForSheetHeader(
+        activeSheet.rows,
+        nextHeaderRow,
+        activeSheet.columnCount
+      );
+      if (Object.keys(suggestion.mapping).length > 0) {
+        setColumnMapping(suggestion.mapping);
+        setMapperStatementKind(suggestion.statementKind);
+      }
+    }
+  };
+
+  const handleChangeColumnRole = (colIdx: number, role: SpreadsheetColumnRole) => {
+    setColumnMapping((prev) => {
+      const next: Record<number, SpreadsheetColumnRole> = { ...prev };
+      // Prevent duplicate assignments of the same role to two columns
+      if (role !== 'ignore') {
+        for (const [key, existingRole] of Object.entries(next)) {
+          if (existingRole === role && Number(key) !== colIdx) {
+            delete next[Number(key)];
+          }
+        }
+        next[colIdx] = role;
+      } else {
+        delete next[colIdx];
+      }
+      return next;
+    });
+  };
+
+  const handleProceedFromMapper = () => {
+    if (mapperExtraction.events.length === 0) {
+      setError(
+        mapperExtraction.missingRequirementsHint ||
+          'يرجى تحديد أعمدة البيانات المطلوبة أولاً للمتابعة.'
+      );
+      return;
+    }
+    enterReviewStep({
+      events: mapperExtraction.events,
+      broker: mapperFileName ? `ملف إكسل (${mapperFileName})` : 'ملف إكسل',
+      kind: mapperExtraction.statementKind,
+      note: mapperExtraction.summaryNote,
+    });
+  };
+
+  const handleMapperAiFallback = async () => {
+    if (mapperCompactText.trim().length < 10) {
+      setError('لا يوجد نص كافٍ للتحليل بالذكاء الاصطناعي.');
+      return;
+    }
+    setError(null);
+    setIsParsing(true);
+    setParsingLabel('جاري تحليل ملف الإكسل بالذكاء الاصطناعي...');
+    try {
+      const res = await parseStatementWithAi({
+        mode: 'text',
+        text: mapperCompactText.slice(0, 80000),
+        fileName: mapperFileName || 'spreadsheet.xlsx',
+      });
+      if (!res.events || res.events.length === 0) {
+        setError(
+          'لم يتمكن الذكاء الاصطناعي من استخراج عمليات تلقائياً. يمكنك تحديد الأعمدة يدوياً من الجدول أعلاه بسهولة.'
+        );
+        return;
+      }
+      enterReviewStep({
+        events: res.events,
+        broker: res.brokerName || mapperFileName || 'ملف إكسل',
+        kind: res.statementKind || 'transaction_history',
+        note: res.summaryNote || 'تم تحليل ملف الإكسل بالذكاء الاصطناعي بنجاح.',
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر تحليل الملف بالذكاء الاصطناعي حالياً.');
+    } finally {
+      setIsParsing(false);
+    }
   };
 
   const enterReviewStep = (params: {
@@ -190,14 +354,14 @@ export function StatementImportModal({
 
   const handleProcessTextOrCsv = async (rawText: string, fileName?: string) => {
     const clean = rawText.trim();
-    if (clean.length < 15) {
-      setError('يرجى لصق نص كشف الحساب أو رفع ملف يحتوي على عمليات واضحة.');
+    if (clean.length < 10) {
+      setError('الملف أو النص فارغ ولا يحتوي على بيانات أسهم واضحة.');
       return;
     }
 
     setError(null);
 
-    // Try fast deterministic CSV parser first for structured tables
+    // 1) Try fast deterministic structured CSV parser (classic transaction tables)
     const structured = tryParseStructuredCsv(clean);
     if (structured && structured.length > 0) {
       enterReviewStep({
@@ -209,21 +373,36 @@ export function StatementImportModal({
       return;
     }
 
-    // Otherwise invoke server-side Gemini AI parser
+    // 2) Try flexible delimited table parser (supports title rows & holdings snapshots)
+    const flexible = parseDelimitedTextFallback(clean);
+    if (flexible && flexible.events.length > 0) {
+      enterReviewStep({
+        events: flexible.events,
+        broker: fileName ? `ملف كشف الحساب (${fileName})` : 'كشف حساب جدولي (CSV/Excel)',
+        kind: flexible.statementKind,
+        note: flexible.summaryNote,
+      });
+      return;
+    }
+
+    // 3) Fall back to server-side Gemini 2.5 Flash AI parser for custom/unstructured text
     setIsParsing(true);
+    setParsingLabel('جاري تحليل جدول كشف الحساب بالذكاء الاصطناعي...');
     try {
       const res = await parseStatementWithAi({
         mode: 'text',
-        text: clean,
+        text: clean.slice(0, 80000),
         fileName,
       });
       if (!res.events || res.events.length === 0) {
-        setError('لم نتمكن من العثور على عمليات شراء أو توزيعات أرباح في هذا النص.');
+        setError(
+          'لم يتم العثور على عمليات شراء أو أسهم واضحة داخل الملف. تأكد من وجود أعمدة الرمز/الشركة والكمية والسعر أو المبلغ.'
+        );
         return;
       }
       enterReviewStep({
         events: res.events,
-        broker: res.brokerName || 'كشف حساب استثماري',
+        broker: res.brokerName || fileName || 'كشف حساب استثماري',
         kind: res.statementKind || 'transaction_history',
         note: res.summaryNote || 'تم تحليل كشف الحساب بالذكاء الاصطناعي وفرز العمليات زمنياً.',
       });
@@ -234,41 +413,88 @@ export function StatementImportModal({
     }
   };
 
-  const handleFilesSelect = async (fileList: FileList | null) => {
-    if (!fileList || fileList.length === 0) return;
-    const files = Array.from(fileList);
+  const handleFilesSelect = async (incomingFiles: File[]) => {
+    if (!incomingFiles || incomingFiles.length === 0) return;
     setError(null);
 
-    if (files.length > 24) {
+    if (incomingFiles.length > 24) {
       setError('يمكن رفع حتى 24 كشف حساب في المرة الواحدة.');
       return;
     }
 
-    for (const file of files) {
+    for (const file of incomingFiles) {
       if (file.size > 15 * 1024 * 1024) {
         setError(`حجم الملف "${file.name}" كبير جداً (الحد الأقصى 15 ميجابايت لكل ملف).`);
         return;
       }
     }
 
-    // Single spreadsheet / CSV / TXT file path
-    if (files.length === 1) {
-      const file = files[0];
-      const lowerName = file.name.toLowerCase();
+    const allSpreadsheets = incomingFiles.every((f) => isExcelFile(f) || isDelimitedTextFile(f));
+
+    if (allSpreadsheets) {
+      setIsParsing(true);
+      setParsingLabel('جاري قراءة ملف الإكسل وتجهيز معاينة الأعمدة...');
       try {
-        if (lowerName.endsWith('.xlsx') || lowerName.endsWith('.xls')) {
-          const csv = await readExcelAsCsv(file);
-          await handleProcessTextOrCsv(csv, file.name);
+        const collectedSheets: SpreadsheetSheetPreview[] = [];
+        const fallbackTextChunks: string[] = [];
+        let preferredIdx = 0;
+
+        for (const file of incomingFiles) {
+          const prefix = incomingFiles.length > 1 ? file.name : undefined;
+          if (isExcelFile(file)) {
+            const buffer = await readFileAsArrayBuffer(file);
+            const inspection = extractWorkbookSheets(buffer, prefix);
+            if (inspection.sheets.length > 0) {
+              if (collectedSheets.length === 0) {
+                preferredIdx = inspection.bestSheetIndex;
+              }
+              collectedSheets.push(...inspection.sheets);
+            }
+            if (inspection.compactText.trim().length > 0) {
+              fallbackTextChunks.push(inspection.compactText);
+            }
+          } else {
+            const text = await readFileAsText(file);
+            const inspection = extractDelimitedSheet(text, prefix || file.name);
+            if (inspection.sheets.length > 0) {
+              collectedSheets.push(...inspection.sheets);
+            }
+            if (inspection.compactText.trim().length > 0) {
+              fallbackTextChunks.push(inspection.compactText);
+            }
+          }
+        }
+
+        if (collectedSheets.length === 0) {
+          setError(
+            'ملف الإكسل فارغ أو لا يحتوي على خلايا مقروءة. تأكد أن الملف غير محمي بكلمة مرور ويحتوي على جدول بيانات.'
+          );
           return;
         }
-        if (lowerName.endsWith('.csv') || lowerName.endsWith('.txt') || lowerName.endsWith('.tsv')) {
-          const text = await readFileAsText(file);
-          await handleProcessTextOrCsv(text, file.name);
-          return;
-        }
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'تعذر قراءة الملف الجدولي.');
+
+        const safeIdx = Math.min(preferredIdx, collectedSheets.length - 1);
+        const initialSheet = collectedSheets[safeIdx];
+        setMapperFileName(
+          incomingFiles.length === 1
+            ? incomingFiles[0].name
+            : `${incomingFiles.length} ملفات إكسل / جداول`
+        );
+        setMapperSheets(collectedSheets);
+        setMapperCompactText(fallbackTextChunks.join('\n\n').slice(0, 80000));
+        setActiveSheetIndex(safeIdx);
+        applySheetDefaults(initialSheet);
+        setError(null);
+        setStep('map_columns');
         return;
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'تعذر قراءة ملف الإكسل. تأكد من أن الملف غير تالف أو محمي بكلمة مرور.'
+        );
+        return;
+      } finally {
+        setIsParsing(false);
       }
     }
 
@@ -278,7 +504,8 @@ export function StatementImportModal({
       const encodedFiles: Array<{ fileName: string; mimeType: string; base64Data: string }> = [];
 
       setIsParsing(true);
-      for (const file of files) {
+      setParsingLabel('جاري قراءة كشف الحساب وتحليل التدفق النقدي بالذكاء الاصطناعي...');
+      for (const file of incomingFiles) {
         const lowerName = file.name.toLowerCase();
         const mimeType =
           file.type ||
@@ -292,7 +519,7 @@ export function StatementImportModal({
 
         if (!allowedMimes.includes(mimeType)) {
           setError(
-            `صيغة الملف "${file.name}" غير مدعومة ضمن الرفع المتعدد. استخدم PDF أو صور (PNG/JPG) أو ارفع ملف Excel/CSV منفرداً.`
+            `صيغة الملف "${file.name}" غير متوافقة مع الرفع المختلط. ارفع ملفات Excel/CSV معاً أو PDF/صور معاً.`
           );
           return;
         }
@@ -313,7 +540,7 @@ export function StatementImportModal({
 
       enterReviewStep({
         events: res.events,
-        broker: res.brokerName || files[0].name,
+        broker: res.brokerName || incomingFiles[0].name,
         kind: res.statementKind || 'transaction_history',
         note: res.summaryNote || 'تمت قراءة كشف الحساب وفرز العمليات زمنياً.',
         duplicatesSkipped: res.duplicateFilesSkipped ?? 0,
@@ -349,7 +576,9 @@ export function StatementImportModal({
       onClick={resetAndClose}
     >
       <div
-        className="flex max-h-[92vh] w-full flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:max-w-3xl sm:rounded-2xl"
+        className={`flex max-h-[92vh] w-full flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:rounded-2xl ${
+          step === 'map_columns' ? 'sm:max-w-4xl' : 'sm:max-w-3xl'
+        }`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Mobile drag handle */}
@@ -412,8 +641,38 @@ export function StatementImportModal({
                 </button>
               </div>
 
+              {error && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-800"
+                >
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-700" />
+                  <span>{error}</span>
+                </div>
+              )}
+
               {inputTab === 'file' ? (
-                <div className="rounded-2xl border-2 border-dashed border-stone-300 bg-stone-50/60 p-6 text-center space-y-4">
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    if (!isParsing) setIsDragging(true);
+                  }}
+                  onDragLeave={() => setIsDragging(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setIsDragging(false);
+                    if (isParsing) return;
+                    const dropped = Array.from(e.dataTransfer.files ?? []);
+                    if (dropped.length > 0) {
+                      void handleFilesSelect(dropped);
+                    }
+                  }}
+                  className={`rounded-2xl border-2 border-dashed p-6 text-center space-y-4 transition-colors ${
+                    isDragging
+                      ? 'border-[#0F5132] bg-emerald-50/70'
+                      : 'border-stone-300 bg-stone-50/60'
+                  }`}
+                >
                   <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-50 text-[#0F5132]">
                     {isParsing ? (
                       <Loader2 className="h-6 w-6 animate-spin" />
@@ -423,14 +682,11 @@ export function StatementImportModal({
                   </div>
                   <div className="space-y-1">
                     <p className="text-sm font-bold text-slate-900">
-                      {isParsing
-                        ? 'جاري قراءة كشف الحساب وتحليل التدفق النقدي بالذكاء الاصطناعي...'
-                        : 'اختر كشف حساب محفظتك الاستثمارية'}
+                      {isParsing ? parsingLabel : 'اسحب الملف هنا أو اختر كشف حساب محفظتك'}
                     </p>
                     <p className="mx-auto max-w-md text-xs leading-relaxed text-slate-500">
-                      يدعم كشوفات الأهلي المالية (SNB Capital) الشهرية المتعددة، الراجحي المالية،
-                      دراية، الإنماء، والوسطاء العالميين بصيغ PDF و Excel (.xlsx) و CSV وصور الشاشة.
-                      يمكنك اختيار عدة أشهر معاً ويتم دمجها وحذف المكررات تلقائياً.
+                      يدعم ملفات Excel (.xlsx / .xls / .xlsm) و CSV سواء كانت سجل عمليات أو ملخص
+                      محفظة أسهم، بالإضافة إلى كشوفات PDF وصور الشاشة من جميع الوسطاء السعوديين والعالميين.
                     </p>
                   </div>
 
@@ -442,7 +698,7 @@ export function StatementImportModal({
                       className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#0F5132] px-5 py-2 text-sm font-semibold text-white hover:bg-[#0B3D26] disabled:opacity-50"
                     >
                       <FileSpreadsheet className="h-4 w-4" />
-                      <span>اختيار ملف أو عدة كشوفات</span>
+                      <span>اختيار ملف Excel أو كشف حساب</span>
                     </button>
 
                     <button
@@ -461,12 +717,13 @@ export function StatementImportModal({
                     data-testid="statement-file-input"
                     type="file"
                     multiple
-                    accept=".pdf,.xlsx,.xls,.csv,.txt,.png,.jpg,.jpeg,.webp"
+                    accept=".xlsx,.xls,.xlsm,.xlsb,.ods,.csv,.tsv,.txt,.pdf,.png,.jpg,.jpeg,.webp,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,application/pdf,image/*"
                     onChange={(e) => {
-                      const files = e.target.files;
-                      void handleFilesSelect(files).finally(() => {
-                        if (fileInputRef.current) fileInputRef.current.value = '';
-                      });
+                      const selectedFiles = e.target.files ? Array.from(e.target.files) : [];
+                      e.target.value = '';
+                      if (selectedFiles.length > 0) {
+                        void handleFilesSelect(selectedFiles);
+                      }
                     }}
                     className="hidden"
                   />
@@ -524,6 +781,43 @@ export function StatementImportModal({
                 </p>
               </div>
             </>
+          ) : step === 'map_columns' ? (
+            <>
+              {error && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-800"
+                >
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-700" />
+                  <span>{error}</span>
+                </div>
+              )}
+              <ExcelColumnMapper
+                fileName={mapperFileName}
+                sheets={mapperSheets}
+                activeSheetIndex={activeSheetIndex}
+                headerRowIndex={headerRowIndex}
+                statementKind={mapperStatementKind}
+                columnMapping={columnMapping}
+                extraction={mapperExtraction}
+                canUseAiFallback={mapperCompactText.trim().length >= 10}
+                isAiParsing={isParsing}
+                onSelectSheet={handleSelectMapperSheet}
+                onChangeHeaderRow={handleChangeMapperHeaderRow}
+                onChangeStatementKind={setMapperStatementKind}
+                onChangeColumnRole={handleChangeColumnRole}
+                onAutoDetect={() => {
+                  const activeSheet = mapperSheets[activeSheetIndex];
+                  if (activeSheet) applySheetDefaults(activeSheet);
+                }}
+                onClearMapping={() => setColumnMapping({})}
+                onChangeFile={() => {
+                  setStep('upload');
+                  setError(null);
+                }}
+                onUseAiFallback={() => void handleMapperAiFallback()}
+              />
+            </>
           ) : (
             /* STEP 2: REVIEW & OVERRIDE CLASSIFIED TRANSACTIONS */
             <div className="space-y-4">
@@ -532,13 +826,27 @@ export function StatementImportModal({
                   <h3 className="text-sm font-bold text-slate-950">{brokerName}</h3>
                   <p className="text-xs text-slate-500">{summaryNote}</p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setStep('upload')}
-                  className="self-start text-xs font-semibold text-[#0F5132] hover:underline sm:self-auto"
-                >
-                  تغيير الملف
-                </button>
+                <div className="flex items-center gap-3 self-start sm:self-auto">
+                  {mapperSheets.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStep('map_columns');
+                        setError(null);
+                      }}
+                      className="text-xs font-semibold text-[#0F5132] hover:underline"
+                    >
+                      تعديل تعيين الأعمدة
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setStep('upload')}
+                    className="text-xs font-semibold text-slate-600 hover:text-slate-900 hover:underline"
+                  >
+                    تغيير الملف
+                  </button>
+                </div>
               </div>
 
               {duplicateFilesSkipped > 0 && (
@@ -718,7 +1026,7 @@ export function StatementImportModal({
                                 </span>
                                 {item.raw.symbol && item.raw.symbol !== 'PORTFOLIO-DIV' && (
                                   <span className="font-mono text-slate-500 num-ltr">
-                                    {item.raw.symbol}
+                                    {item.raw.symbol.replace(/\.SR$/i, '')}
                                   </span>
                                 )}
                                 {item.raw.shares && item.raw.shares > 0 && (
@@ -899,7 +1207,7 @@ export function StatementImportModal({
             </div>
           )}
 
-          {error && (
+          {error && step === 'review' && (
             <p role="alert" className="rounded-xl bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-800">
               {error}
             </p>
@@ -907,6 +1215,46 @@ export function StatementImportModal({
         </div>
 
         {/* Sticky Modal Footer */}
+        {step === 'map_columns' && (
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-stone-200 bg-white px-5 py-3.5 shrink-0">
+            <span className="text-xs text-slate-600">
+              {mapperExtraction.events.length > 0 ? (
+                <>
+                  تم تجهيز{' '}
+                  <strong className="font-mono text-[#0F5132] num-ltr">
+                    {mapperExtraction.events.length}
+                  </strong>{' '}
+                  سجل للمراجعة
+                </>
+              ) : (
+                'حدّد الأعمدة أعلاه لاستخراج بيانات ملفك'
+              )}
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={resetAndClose}
+                className="min-h-[42px] rounded-xl border border-stone-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-stone-50"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                data-testid="excel-mapper-continue"
+                onClick={handleProceedFromMapper}
+                disabled={mapperExtraction.events.length === 0 || isParsing}
+                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#0F5132] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0B3D26] disabled:opacity-50"
+              >
+                <Check className="h-4 w-4" />
+                <span>
+                  متابعة ومراجعة البيانات (
+                  <span className="font-mono num-ltr">{mapperExtraction.events.length}</span>)
+                </span>
+              </button>
+            </div>
+          </div>
+        )}
+
         {step === 'review' && (
           <div className="flex items-center justify-between gap-3 border-t border-stone-200 bg-white px-5 py-3.5 shrink-0">
             <span className="text-xs text-slate-600">

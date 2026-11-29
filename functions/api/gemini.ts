@@ -1597,43 +1597,57 @@ async function handleStatement(body: Record<string, unknown>, env: CloudflareEnv
   }
 
   const ai = getGeminiClient(env);
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
-    contents: { parts },
-    config: {
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          brokerName: { type: Type.STRING, description: 'Detected brokerage or bank name in Arabic.' },
-          statementKind: { type: Type.STRING, description: 'Either "transaction_history" or "holdings_snapshot".' },
-          summaryNote: { type: Type.STRING, description: 'Concise 1-sentence Arabic summary of extracted records.' },
-          events: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                date: { type: Type.STRING, description: 'ISO date YYYY-MM-DD' },
-                type: { type: Type.STRING, description: 'One of: deposit, withdrawal, dividend, buy, sell' },
-                symbol: { type: Type.STRING, description: 'Ticker e.g. 2222.SR or AAPL' },
-                name: { type: Type.STRING, description: 'Company name in Arabic' },
-                sector: { type: Type.STRING, description: 'Sector in Arabic' },
-                market: { type: Type.STRING, description: 'TADAWUL or US' },
-                currency: { type: Type.STRING, description: 'SAR or USD' },
-                shares: { type: Type.NUMBER, description: 'Share quantity for buy/sell' },
-                pricePerShare: { type: Type.NUMBER, description: 'Price per share in native currency' },
-                totalAmountSar: { type: Type.NUMBER, description: 'Positive total amount in SAR' },
-                note: { type: Type.STRING, description: 'Optional concise Arabic note' },
-              },
-              required: ['date', 'type', 'totalAmountSar'],
-            },
+  const statementSchema = {
+    type: Type.OBJECT,
+    properties: {
+      brokerName: { type: Type.STRING, description: 'Detected brokerage or bank name in Arabic.' },
+      statementKind: { type: Type.STRING, description: 'Either "transaction_history" or "holdings_snapshot".' },
+      summaryNote: { type: Type.STRING, description: 'Concise 1-sentence Arabic summary of extracted records.' },
+      events: {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            date: { type: Type.STRING, description: 'ISO date YYYY-MM-DD' },
+            type: { type: Type.STRING, description: 'One of: deposit, withdrawal, dividend, buy, sell' },
+            symbol: { type: Type.STRING, description: 'Ticker e.g. 2222.SR or AAPL' },
+            name: { type: Type.STRING, description: 'Company name in Arabic' },
+            sector: { type: Type.STRING, description: 'Sector in Arabic' },
+            market: { type: Type.STRING, description: 'TADAWUL or US' },
+            currency: { type: Type.STRING, description: 'SAR or USD' },
+            shares: { type: Type.NUMBER, description: 'Share quantity for buy/sell' },
+            pricePerShare: { type: Type.NUMBER, description: 'Price per share in native currency' },
+            totalAmountSar: { type: Type.NUMBER, description: 'Positive total amount in SAR' },
+            note: { type: Type.STRING, description: 'Optional concise Arabic note' },
           },
+          required: ['date', 'type', 'totalAmountSar'],
         },
-        required: ['brokerName', 'statementKind', 'summaryNote', 'events'],
       },
     },
-  });
+    required: ['brokerName', 'statementKind', 'summaryNote', 'events'],
+  };
+
+  let response: { text?: string } | null = null;
+  let lastError: unknown = null;
+  for (const modelName of ['gemini-2.5-flash', 'gemini-3.1-flash-lite']) {
+    try {
+      response = await ai.models.generateContent({
+        model: modelName,
+        contents: { parts },
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: statementSchema,
+        },
+      });
+      if (response?.text) break;
+    } catch (err) {
+      lastError = err;
+    }
+  }
+
+  if (!response?.text) {
+    throw lastError ?? new Error('Statement AI parsing failed');
+  }
 
   const parsed = extractJsonFromText<{
     brokerName?: string;

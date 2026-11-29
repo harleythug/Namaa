@@ -297,6 +297,12 @@ export function findTadawulCompanyByCode(symbol: string): TadawulCompanyInfo | n
   return { code, ...entry };
 }
 
+function matchesWholeArabicPhrase(haystack: string, needle: string): boolean {
+  if (!needle) return false;
+  const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:^|\\s)${escaped}(?:\\s|$)`).test(haystack);
+}
+
 export function findTadawulCompanyByArabicQuery(query: string): TadawulCompanyInfo | null {
   const code = normalizeTadawulCode(query);
   if (code) {
@@ -306,21 +312,29 @@ export function findTadawulCompanyByArabicQuery(query: string): TadawulCompanyIn
   const normalizedQuery = normalizeArabicText(query);
   if (normalizedQuery.length < 2) return null;
 
-  // Prefer exact name/alias match first, then substring match
-  let partialMatch: TadawulCompanyInfo | null = null;
+  // Prefer exact name/alias match first, then longest safe partial/word-boundary match
+  let bestPartial: { info: TadawulCompanyInfo; score: number } | null = null;
   for (const [entryCode, entry] of Object.entries(TADAWUL_COMPANIES)) {
     const candidates = [entry.name, ...(entry.aliases ?? [])].map(normalizeArabicText);
     if (candidates.some((c) => c === normalizedQuery)) {
       return { code: entryCode, ...entry };
     }
-    if (
-      !partialMatch &&
-      candidates.some((c) => c.includes(normalizedQuery) || normalizedQuery.includes(c))
-    ) {
-      partialMatch = { code: entryCode, ...entry };
+    for (const c of candidates) {
+      if (c.length < 2) continue;
+      if (c.includes(normalizedQuery)) {
+        const score = normalizedQuery.length * 10 - (c.length - normalizedQuery.length);
+        if (!bestPartial || score > bestPartial.score) {
+          bestPartial = { info: { code: entryCode, ...entry }, score };
+        }
+      } else if (matchesWholeArabicPhrase(normalizedQuery, c)) {
+        const score = c.length * 10;
+        if (!bestPartial || score > bestPartial.score) {
+          bestPartial = { info: { code: entryCode, ...entry }, score };
+        }
+      }
     }
   }
-  return partialMatch;
+  return bestPartial?.info ?? null;
 }
 
 const SECTOR_TRANSLATIONS: Record<string, string> = {
