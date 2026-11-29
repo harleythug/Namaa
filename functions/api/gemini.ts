@@ -131,6 +131,19 @@ interface LiveQuoteResult {
   asOf: string;
   sourceUrl: string;
   longName?: string;
+  peRatio?: number;
+}
+
+const SAUDI_EXCHANGE_SOURCE_NAME = 'سوق الأسهم السعودي (تداول)';
+const SAUDI_EXCHANGE_SOURCE_URL = 'https://www.saudiexchange.sa/';
+
+function stripTadawulSuffix(symbol: string): string {
+  return symbol.trim().toUpperCase().replace(/\.SR$/i, '');
+}
+
+function extractTadawulCode(symbol: string): string | null {
+  const cleaned = stripTadawulSuffix(symbol);
+  return /^\d{4}$/.test(cleaned) ? cleaned : null;
 }
 
 const ARABIC_TO_TICKER_HINTS: Array<{
@@ -141,26 +154,120 @@ const ARABIC_TO_TICKER_HINTS: Array<{
   yieldPercent: number;
   peRatio?: number;
 }> = [
-  { keywords: ['أرامكو', 'ارامكو', '2222'], symbol: '2222.SR', name: 'أرامكو السعودية', sector: 'الطاقة', yieldPercent: 6.4, peRatio: 16.2 },
-  { keywords: ['الراجحي', 'راجحي', '1120'], symbol: '1120.SR', name: 'مصرف الراجحي', sector: 'المصارف', yieldPercent: 3.0, peRatio: 20.5 },
-  { keywords: ['الاتصالات', 'اتصالات', 'stc', '7010'], symbol: '7010.SR', name: 'شركة الاتصالات السعودية (stc)', sector: 'الاتصالات', yieldPercent: 5.3, peRatio: 14.8 },
-  { keywords: ['الأهلي', 'الاهلي', '1180'], symbol: '1180.SR', name: 'البنك الأهلي السعودي', sector: 'المصارف', yieldPercent: 5.1, peRatio: 10.6 },
-  { keywords: ['الإنماء', 'الانماء', '1150'], symbol: '1150.SR', name: 'مصرف الإنماء', sector: 'المصارف', yieldPercent: 3.9, peRatio: 14.1 },
-  { keywords: ['سابك', '2010'], symbol: '2010.SR', name: 'سابك', sector: 'المواد الأساسية', yieldPercent: 4.8, peRatio: 28.4 },
-  { keywords: ['المراعي', '2280'], symbol: '2280.SR', name: 'المراعي', sector: 'إنتاج الأغذية', yieldPercent: 1.8, peRatio: 24.5 },
-  { keywords: ['معادن', '1211'], symbol: '1211.SR', name: 'معادن', sector: 'المواد الأساسية', yieldPercent: 0, peRatio: 31.2 },
-  { keywords: ['الكهرباء', '5110'], symbol: '5110.SR', name: 'السعودية للكهرباء', sector: 'المرافق العامة', yieldPercent: 4.2, peRatio: 18.0 },
-  { keywords: ['الحبيب', 'سليمان الحبيب', '4013'], symbol: '4013.SR', name: 'سليمان الحبيب', sector: 'الرعاية الصحية', yieldPercent: 1.6, peRatio: 42.0 },
+  { keywords: ['أرامكو', 'ارامكو', '2222'], symbol: '2222', name: 'أرامكو السعودية', sector: 'الطاقة', yieldPercent: 6.4, peRatio: 16.2 },
+  { keywords: ['الراجحي', 'راجحي', '1120'], symbol: '1120', name: 'مصرف الراجحي', sector: 'المصارف', yieldPercent: 3.0, peRatio: 20.5 },
+  { keywords: ['الاتصالات', 'اتصالات', 'stc', '7010'], symbol: '7010', name: 'شركة الاتصالات السعودية (stc)', sector: 'الاتصالات', yieldPercent: 5.3, peRatio: 14.8 },
+  { keywords: ['الأهلي', 'الاهلي', '1180'], symbol: '1180', name: 'البنك الأهلي السعودي', sector: 'المصارف', yieldPercent: 5.1, peRatio: 10.6 },
+  { keywords: ['الإنماء', 'الانماء', '1150'], symbol: '1150', name: 'مصرف الإنماء', sector: 'المصارف', yieldPercent: 3.9, peRatio: 14.1 },
+  { keywords: ['سابك', '2010'], symbol: '2010', name: 'سابك', sector: 'المواد الأساسية', yieldPercent: 4.8, peRatio: 28.4 },
+  { keywords: ['المراعي', '2280'], symbol: '2280', name: 'المراعي', sector: 'إنتاج الأغذية', yieldPercent: 1.8, peRatio: 24.5 },
+  { keywords: ['معادن', '1211'], symbol: '1211', name: 'معادن', sector: 'المواد الأساسية', yieldPercent: 0, peRatio: 31.2 },
+  { keywords: ['الكهرباء', '5110'], symbol: '5110', name: 'السعودية للكهرباء', sector: 'المرافق العامة', yieldPercent: 4.2, peRatio: 18.0 },
+  { keywords: ['الحبيب', 'سليمان الحبيب', '4013'], symbol: '4013', name: 'سليمان الحبيب', sector: 'الرعاية الصحية', yieldPercent: 1.6, peRatio: 42.0 },
   { keywords: ['أبل', 'ابل', 'apple', 'aapl'], symbol: 'AAPL', name: 'أبل (Apple)', sector: 'التقنية', yieldPercent: 0.45, peRatio: 32.5 },
   { keywords: ['مايكروسوفت', 'microsoft', 'msft'], symbol: 'MSFT', name: 'مايكروسوفت (Microsoft)', sector: 'التقنية', yieldPercent: 0.72, peRatio: 33.8 },
 ];
+
+/**
+ * Fetches live Saudi Stock Exchange (Tadawul) quotes in a single fast batch.
+ */
+async function fetchTadawulBatchQuotes(codes: string[]): Promise<Map<string, LiveQuoteResult>> {
+  const result = new Map<string, LiveQuoteResult>();
+  const uniqueCodes = Array.from(new Set(codes.filter((c) => /^\d{4}$/.test(c))));
+  if (uniqueCodes.length === 0) return result;
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+    const res = await fetch('https://scanner.tradingview.com/ksa/scan', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': 'Mozilla/5.0 (compatible; NamaaPortfolio/1.0)',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        symbols: {
+          tickers: uniqueCodes.map((code) => `TADAWUL:${code}`),
+        },
+        columns: [
+          'name',
+          'description',
+          'close',
+          'change',
+          'currency',
+          'price_earnings_ttm',
+          'sector',
+        ],
+      }),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) return result;
+
+    const payload = (await res.json()) as {
+      data?: Array<{
+        s?: string;
+        d?: [unknown, unknown, unknown, unknown, unknown, unknown, unknown];
+      }>;
+    };
+
+    const nowIso = new Date().toISOString();
+    for (const row of payload?.data ?? []) {
+      const ticker = typeof row.s === 'string' ? row.s : '';
+      const rawCode = ticker.includes(':') ? ticker.split(':')[1] : String(row.d?.[0] ?? '');
+      const code = extractTadawulCode(rawCode);
+      if (!code) continue;
+
+      const close = Number(row.d?.[2]);
+      if (!Number.isFinite(close) || close <= 0) continue;
+
+      const changeRaw = Number(row.d?.[3]);
+      const changePercent = Number.isFinite(changeRaw) ? Math.round(changeRaw * 100) / 100 : 0;
+      const peRaw = Number(row.d?.[5]);
+      const peRatio = Number.isFinite(peRaw) && peRaw > 0 ? Math.round(peRaw * 100) / 100 : undefined;
+      const description = typeof row.d?.[1] === 'string' ? row.d[1].trim() : undefined;
+
+      result.set(code, {
+        symbol: code,
+        price: Math.round(close * 100) / 100,
+        changePercent,
+        currency: 'SAR',
+        sourceName: SAUDI_EXCHANGE_SOURCE_NAME,
+        asOf: nowIso,
+        sourceUrl: SAUDI_EXCHANGE_SOURCE_URL,
+        longName: description || undefined,
+        peRatio,
+      });
+    }
+  } catch {
+    return result;
+  }
+
+  return result;
+}
+
+export function formatConciseAdvisorReply(rawText: string | undefined, fallback: string): string {
+  const cleaned = (rawText ?? '')
+    .replace(/\r\n/g, '\n')
+    .replace(/^#{1,6}\s*/gm, '')
+    .replace(/\*\*/g, '')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+
+  if (cleaned.length === 0) return fallback;
+  return cleaned.slice(0, 5).join('\n');
+}
 
 async function fetchYahooQuote(
   symbol: string,
   fallbackCurrency: 'SAR' | 'USD'
 ): Promise<LiveQuoteResult | null> {
   try {
-    const encoded = encodeURIComponent(symbol);
+    const tadawulCode = extractTadawulCode(symbol);
+    const yahooSymbol = tadawulCode ? `${tadawulCode}.SR` : symbol.trim().toUpperCase();
+    const encoded = encodeURIComponent(yahooSymbol);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 7000);
     const res = await fetch(
@@ -205,17 +312,17 @@ async function fetchYahooQuote(
     const currency: 'SAR' | 'USD' =
       meta?.currency === 'USD' ? 'USD' : meta?.currency === 'SAR' ? 'SAR' : fallbackCurrency;
 
-    const isTadawul = symbol.toUpperCase().endsWith('.SR');
+    const isTadawul = Boolean(tadawulCode) || yahooSymbol.endsWith('.SR');
     return {
-      symbol: symbol.toUpperCase(),
+      symbol: isTadawul ? stripTadawulSuffix(yahooSymbol) : yahooSymbol,
       price: Math.round(price * 100) / 100,
       changePercent,
       currency,
-      sourceName: isTadawul ? 'Yahoo Finance (تداول السعودية)' : 'Yahoo Finance',
+      sourceName: isTadawul ? SAUDI_EXCHANGE_SOURCE_NAME : 'Yahoo Finance',
       asOf: meta?.regularMarketTime
         ? new Date(meta.regularMarketTime * 1000).toISOString()
         : new Date().toISOString(),
-      sourceUrl: `https://finance.yahoo.com/quote/${encoded}`,
+      sourceUrl: isTadawul ? SAUDI_EXCHANGE_SOURCE_URL : `https://finance.yahoo.com/quote/${encoded}`,
       longName: meta?.longName || meta?.shortName,
     };
   } catch {
@@ -309,19 +416,22 @@ ${question}`
   const response = await generateAdvisorContent(ai, {
     contents,
     useGoogleSearch: true,
-    systemInstruction: `أنت مستشار استثماري ذكي متخصص حصراً في "الاستثمار طويل المدى" وتنمية التوزيعات النقدية والأثر التراكمي (وليس المضاربة اليومية أبداً).
-قواعد إجابتك الصارمة:
-1. تحدث باللغة العربية الواضحة والمهنية والهادئة والمباشرة.
-2. لا تقدم أبداً توصيات مضاربة سريعة أو نقاط دخول/خروج لحظية أو تداول يومي. ركّز دائماً على التنوع القطاعي، جودة الشركات، استدامة التوزيعات، واستراتيجية إعادة استثمار الأرباح لامتلاك "أسهم مجانية" بتكلفة صفرية من المال الشخصي.
-3. استخدم أرقام محفظة المستثمر الحقيقية المرفقة في الإجابة (التكلفة الفعلية من ماله الخاص مقابل القيمة السوقية، نسبة الأسهم المجانية، ورصيد الأرباح المتاح).
-4. نظم الإجابة بعناوين قصيرة ونقاط عملية مختصرة (3 إلى 5 فقرات مركزة دون إطالة مملة).
-5. اختم دائماً بتنبيه مقتضب بأن هذا تحليل استثماري إرشادي لا يغني عن قرار المستثمر الشخصي.`,
+    systemInstruction: `أنت مستثمر سعودي خبير تتكلم بأسلوب إنساني طبيعي ومباشر كأنك تنصح صديقاً وتعطيه «الزبدة» من الآخر، ومتخصص حصراً في الاستثمار طويل المدى والتوزيعات النقدية.
+القواعد الصارمة:
+1. ردك بالكامل بحد أقصى 5 أسطر قصيرة فقط (لا تزد عن 5 أسطر أبداً).
+2. ادخل في الزبدة مباشرة بدون مقدمات رسمية أو عبارات آلية (لا تقل «بصفتي مستشارك» ولا تستخدم عناوين طويلة أو رموز نجمية).
+3. اعتمد على أرقام محفظة المستثمر الحقيقية المرفقة (القيمة، التكلفة، نسبة الأسهم المجانية، التركز، رصيد الأرباح).
+4. ركّز فقط على التوزيعات، الجودة، التنويع، وإعادة استثمار الأرباح لزيادة الأسهم المجانية؛ ممنوع أي مضاربة أو توصيات لحظية.
+5. اختم السطر الأخير بخطوة عملية واحدة واضحة، مع إشارة خفيفة في كلمتين أن القرار النهائي لك.`,
   });
 
   const sources = extractGroundedSources(response);
 
   return jsonResponse({
-    answer: response.text?.trim() || 'لم يتمكن المستشار من توليد إجابة حالياً.',
+    answer: formatConciseAdvisorReply(
+      response.text,
+      'لم يتمكن المستشار من توليد إجابة حالياً.'
+    ),
     sources,
     generatedAt: new Date().toISOString(),
   });
@@ -341,11 +451,14 @@ async function handleRebalance(body: Record<string, unknown>, env: CloudflareEnv
 - القيمة السوقية للمحفظة: ${totalMarketValueSar} ر.س (نسبة الأسهم المجانية ${freePortfolioPercent}%)
 - الأسهم المقترح شراؤها مجاناً من الأرباح:
 ${JSON.stringify(recommendations.slice(0, 20), null, 2)}`,
-    systemInstruction: `أنت مستشار استثمار طويل المدى. اشرح في 3 نقاط عربية مختصرة وواضحة لماذا تُعد خطة إعادة التوازن المقترحة بالأرباح (بدون بيع) مفيدة للمستثمر من حيث: (1) تقليل التركّز، (2) تنمية الأسهم المجانية بتكلفة صفرية، (3) تعزيز التوزيعات المستقبلية. لا تقترح أبداً مضاربة أو بيعاً قصير الأجل.`,
+    systemInstruction: `أنت مستثمر سعودي خبير تتحدث بأسلوب بشري طبيعي ومختصر يعطي الزبدة مباشرة. اشرح في بحد أقصى 5 أسطر قصيرة لماذا خطة إعادة التوازن بالأرباح (بدون بيع) تخدم المستثمر في تقليل التركز وزيادة الأسهم المجانية والتوزيعات، بدون مقدمات آلية أو مضاربة.`,
   });
 
   return jsonResponse({
-    answer: response.text?.trim() || 'خطة إعادة التوازن بالأرباح تعزز التنويع وتزيد أسهمك المجانية دون بيع.',
+    answer: formatConciseAdvisorReply(
+      response.text,
+      'خطة إعادة التوازن بالأرباح تعزز التنويع وتزيد أسهمك المجانية دون بيع.'
+    ),
     sources: [],
     generatedAt: new Date().toISOString(),
   });
@@ -399,10 +512,52 @@ async function handlePrices(body: Record<string, unknown>, env: CloudflareEnv): 
     }
   };
 
+  // 1) Prioritize Saudi Stock Exchange (Tadawul) batch feed for all Saudi tickers
+  const tadawulCodes: string[] = [];
+  sanitized.forEach((item) => {
+    const code = extractTadawulCode(item.symbol);
+    if (code && item.market === 'TADAWUL') {
+      tadawulCodes.push(code);
+    } else if (code) {
+      tadawulCodes.push(code);
+    }
+  });
+
+  const tadawulQuotes = await fetchTadawulBatchQuotes(tadawulCodes);
+  const remainingForYahoo: typeof sanitized = [];
+  let hasTadawul = false;
+
+  sanitized.forEach((item) => {
+    const code = extractTadawulCode(item.symbol);
+    const tQuote = code ? tadawulQuotes.get(code) : undefined;
+    if (tQuote) {
+      const priceEntry = {
+        symbol: code ?? tQuote.symbol,
+        price: tQuote.price,
+        changePercent: tQuote.changePercent,
+        currency: tQuote.currency,
+        sourceName: tQuote.sourceName,
+        asOf: tQuote.asOf,
+      };
+      validPrices[item.symbol] = priceEntry;
+      if (code && code !== item.symbol) {
+        validPrices[code] = priceEntry;
+      }
+      hasTadawul = true;
+    } else {
+      remainingForYahoo.push(item);
+    }
+  });
+
+  if (hasTadawul) {
+    addSource(SAUDI_EXCHANGE_SOURCE_NAME, SAUDI_EXCHANGE_SOURCE_URL);
+  }
+
+  // 2) Fallback / US equities via Yahoo Finance
   const yahooResults: Array<LiveQuoteResult | null> = [];
   const CHUNK_SIZE = 10;
-  for (let i = 0; i < sanitized.length; i += CHUNK_SIZE) {
-    const chunk = sanitized.slice(i, i + CHUNK_SIZE);
+  for (let i = 0; i < remainingForYahoo.length; i += CHUNK_SIZE) {
+    const chunk = remainingForYahoo.slice(i, i + CHUNK_SIZE);
     const chunkQuotes = await Promise.all(
       chunk.map((item) => fetchYahooQuote(item.symbol, item.currency))
     );
@@ -410,12 +565,12 @@ async function handlePrices(body: Record<string, unknown>, env: CloudflareEnv): 
   }
 
   const unresolved: typeof sanitized = [];
-  let hasTadawul = false;
 
-  sanitized.forEach((item, idx) => {
+  remainingForYahoo.forEach((item, idx) => {
     const quote = yahooResults[idx];
     if (quote) {
-      validPrices[item.symbol] = {
+      const code = extractTadawulCode(item.symbol);
+      const priceEntry = {
         symbol: quote.symbol,
         price: quote.price,
         changePercent: quote.changePercent,
@@ -423,16 +578,20 @@ async function handlePrices(body: Record<string, unknown>, env: CloudflareEnv): 
         sourceName: quote.sourceName,
         asOf: quote.asOf,
       };
-      addSource(`Yahoo Finance · ${item.symbol}`, quote.sourceUrl);
-      if (item.market === 'TADAWUL') hasTadawul = true;
+      validPrices[item.symbol] = priceEntry;
+      if (code && code !== item.symbol) {
+        validPrices[code] = priceEntry;
+      }
+      if (code || item.market === 'TADAWUL') {
+        hasTadawul = true;
+        addSource(SAUDI_EXCHANGE_SOURCE_NAME, SAUDI_EXCHANGE_SOURCE_URL);
+      } else {
+        addSource(`Yahoo Finance · ${quote.symbol}`, quote.sourceUrl);
+      }
     } else {
       unresolved.push(item);
     }
   });
-
-  if (hasTadawul) {
-    addSource('تداول السعودية (Saudi Exchange)', 'https://www.saudiexchange.sa/');
-  }
 
   if (unresolved.length > 0 && env?.GEMINI_API_KEY) {
     try {
@@ -548,17 +707,29 @@ async function handleLookup(body: Record<string, unknown>, env: CloudflareEnv): 
 
   let candidateSymbol = hint?.symbol;
   if (!candidateSymbol) {
-    if (/^\d{4}$/.test(query)) {
-      candidateSymbol = `${query}.SR`;
+    const tadawulFromQuery = extractTadawulCode(query);
+    if (tadawulFromQuery) {
+      candidateSymbol = tadawulFromQuery;
     } else if (/^[A-Za-z0-9.-]{1,10}$/.test(query)) {
-      candidateSymbol = query.toUpperCase();
+      candidateSymbol = stripTadawulSuffix(query);
     }
   }
 
   if (candidateSymbol) {
-    const isTadawul = candidateSymbol.endsWith('.SR');
-    const quote = await fetchYahooQuote(candidateSymbol, isTadawul ? 'SAR' : 'USD');
+    const tadawulCode = extractTadawulCode(candidateSymbol);
+    const isTadawul = Boolean(tadawulCode);
+
+    let quote: LiveQuoteResult | null = null;
+    if (tadawulCode) {
+      const tadawulMap = await fetchTadawulBatchQuotes([tadawulCode]);
+      quote = tadawulMap.get(tadawulCode) ?? null;
+    }
+    if (!quote) {
+      quote = await fetchYahooQuote(candidateSymbol, isTadawul ? 'SAR' : 'USD');
+    }
+
     if (quote) {
+      const cleanSymbol = isTadawul ? stripTadawulSuffix(quote.symbol) : quote.symbol;
       const zakatStatus = isTadawul ? 'company_pays' : 'investor_pays';
       const zakatNote = isTadawul
         ? 'شركة مساهمة سعودية مدرجة في تداول — تدفع الزكاة لهيئة الزكاة والضريبة والجمارك سنوياً.'
@@ -569,15 +740,15 @@ async function handleLookup(body: Record<string, unknown>, env: CloudflareEnv): 
           : [4, 10]
         : [3, 6, 9, 12];
       return jsonResponse({
-        symbol: quote.symbol,
-        name: hint?.name || quote.longName || quote.symbol,
+        symbol: cleanSymbol,
+        name: hint?.name || quote.longName || cleanSymbol,
         sector: hint?.sector || (isTadawul ? 'السوق السعودي' : 'السوق الأمريكي'),
         market: isTadawul ? 'TADAWUL' : 'US',
         currency: quote.currency,
         currentPrice: quote.price,
         changePercent: quote.changePercent,
         dividendYieldPercent: hint?.yieldPercent ?? 0,
-        peRatio: hint?.peRatio,
+        peRatio: quote.peRatio ?? hint?.peRatio,
         zakatStatus,
         zakatNote,
         purificationRatioPercent: 0,
@@ -589,14 +760,14 @@ async function handleLookup(body: Record<string, unknown>, env: CloudflareEnv): 
   }
 
   const ai = getGeminiClient(env);
-  const prompt = `Search trusted financial sites (Tadawul / Saudi Exchange, Argaam, ZATCA, Yahoo Finance, Google Finance) for the stock matching: "${query}".
-If it is a Saudi company (Tadawul), format symbol with ".SR" suffix (e.g. "2010.SR" for SABIC, "2280.SR" for Almarai) and currency "SAR".
+  const prompt = `Search trusted financial sites (Saudi Exchange / Tadawul saudiexchange.sa, Argaam, ZATCA, Yahoo Finance, Google Finance) for the stock matching: "${query}".
+If it is a Saudi company (Tadawul), return ONLY the 4-digit numeric symbol WITHOUT ".SR" suffix (e.g. "2010" for SABIC, "2280" for Almarai) and currency "SAR".
 If it is a US stock/ETF, use its ticker (e.g. "AAPL") and currency "USD".
 Also determine whether the company pays Islamic Zakat on its own (e.g., Saudi joint-stock companies paying Zakat to ZATCA -> "company_pays", foreign/US companies or companies that do not pay Zakat -> "investor_pays") and write a concise Arabic note in "zakatNote" explicitly stating whether the company pays Zakat or does not pay Zakat.
 
 Return ONLY valid JSON inside \`\`\`json:
 {
-  "symbol": "2010.SR",
+  "symbol": "2010",
   "name": "سابك",
   "sector": "المواد الأساسية",
   "market": "TADAWUL",
@@ -609,7 +780,7 @@ Return ONLY valid JSON inside \`\`\`json:
   "zakatNote": "شركة مساهمة سعودية تدفع الزكاة الشرعية لهيئة الزكاة والضريبة والجمارك.",
   "purificationRatioPercent": 0,
   "dividendMonths": [4, 10],
-  "sourceName": "أرقام / تداول"
+  "sourceName": "سوق الأسهم السعودي (تداول)"
 }`;
 
   const response = await ai.models.generateContent({
@@ -643,13 +814,17 @@ Return ONLY valid JSON inside \`\`\`json:
   if (!parsed || !parsed.symbol || typeof parsed.currentPrice !== 'number' || parsed.currentPrice <= 0) {
     return jsonResponse(
       {
-        error: 'لم يتم العثور على بيانات مؤكدة لهذا السهم. جرب إدخال الرمز (مثل 2010.SR أو AAPL).',
+        error: 'لم يتم العثور على بيانات مؤكدة لهذا السهم. جرب إدخال الرمز (مثل 2010 أو AAPL).',
       },
       404
     );
   }
 
   const market = parsed.market === 'US' ? 'US' : 'TADAWUL';
+  const cleanSymbol =
+    market === 'TADAWUL'
+      ? stripTadawulSuffix(String(parsed.symbol))
+      : String(parsed.symbol).trim().toUpperCase();
   const zakatStatus =
     parsed.zakatStatus === 'company_pays' || parsed.zakatStatus === 'investor_pays'
       ? parsed.zakatStatus
@@ -664,8 +839,8 @@ Return ONLY valid JSON inside \`\`\`json:
       : 'الشركة لا تدفع الزكاة نيابةً عن المساهمين — يلزم المستثمر حساب زكاتها.';
 
   return jsonResponse({
-    symbol: String(parsed.symbol).trim().toUpperCase(),
-    name: String(parsed.name || parsed.symbol).trim(),
+    symbol: cleanSymbol,
+    name: String(parsed.name || cleanSymbol).trim(),
     sector: String(parsed.sector || 'عام').trim(),
     market,
     currency: parsed.currency === 'USD' ? 'USD' : 'SAR',
@@ -696,8 +871,15 @@ Return ONLY valid JSON inside \`\`\`json:
       : market === 'US'
       ? [3, 6, 9, 12]
       : [4, 10],
-    sourceName: parsed.sourceName || sources[0]?.title || 'مصدر السوق',
-    sources,
+    sourceName:
+      parsed.sourceName ||
+      (market === 'TADAWUL' ? SAUDI_EXCHANGE_SOURCE_NAME : sources[0]?.title || 'مصدر السوق'),
+    sources:
+      sources.length > 0
+        ? sources
+        : market === 'TADAWUL'
+        ? [{ title: SAUDI_EXCHANGE_SOURCE_NAME, uri: SAUDI_EXCHANGE_SOURCE_URL }]
+        : [],
   });
 }
 

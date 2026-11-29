@@ -6,6 +6,7 @@ import {
   computeBuySplit,
   extractAutoLookupCode,
   projectDividendSnowball,
+  stripTadawulSuffix,
 } from './portfolioMath';
 import type { PortfolioTransaction, StockAsset } from '../types/portfolio';
 
@@ -295,4 +296,79 @@ test('extractAutoLookupCode triggers strictly on the 4th digit including Arabic-
   assert.equal(extractAutoLookupCode('AAPL'), null);
   assert.equal(extractAutoLookupCode(''), null);
 });
+
+test('stripTadawulSuffix removes .SR case-insensitively and merges legacy 2222.SR with clean 2222 buys', () => {
+  assert.equal(stripTadawulSuffix('2222.SR'), '2222');
+  assert.equal(stripTadawulSuffix('2010.sr'), '2010');
+  assert.equal(stripTadawulSuffix('1120'), '1120');
+  assert.equal(stripTadawulSuffix('AAPL'), 'AAPL');
+
+  const assets: StockAsset[] = [
+    {
+      symbol: '2222.SR',
+      name: 'أرامكو السعودية',
+      sector: 'الطاقة',
+      market: 'TADAWUL',
+      currency: 'SAR',
+      currentPrice: 27,
+      changePercent: 0,
+      dividendYieldPercent: 6,
+    },
+    {
+      symbol: '1150',
+      name: 'مصرف الإنماء',
+      sector: 'المصارف',
+      market: 'TADAWUL',
+      currency: 'SAR',
+      currentPrice: 21.5,
+      changePercent: 0,
+      dividendYieldPercent: 3.9,
+    },
+  ];
+
+  const transactions: PortfolioTransaction[] = [
+    {
+      id: 'legacy-1',
+      date: '2025-01-01',
+      type: 'buy',
+      symbol: '2222.SR',
+      shares: 100,
+      pricePerShare: 26,
+      totalAmountSar: 2600,
+      fundingSource: 'capital',
+    },
+    {
+      id: 'clean-2',
+      date: '2026-01-01',
+      type: 'buy',
+      symbol: '2222',
+      shares: 50,
+      pricePerShare: 27,
+      totalAmountSar: 1350,
+      fundingSource: 'capital',
+    },
+    {
+      id: 'clean-3',
+      date: '2026-02-01',
+      type: 'buy',
+      symbol: '1150',
+      shares: 40,
+      pricePerShare: 21.5,
+      totalAmountSar: 860,
+      fundingSource: 'capital',
+    },
+  ];
+
+  const summary = calculatePortfolioSummary(assets, transactions);
+  assert.equal(summary.holdings.length, 2);
+  assert.deepEqual(
+    summary.holdings.map((h) => stripTadawulSuffix(h.asset.symbol)),
+    ['1150', '2222']
+  );
+  const aramco = summary.holdings.find((h) => stripTadawulSuffix(h.asset.symbol) === '2222');
+  assert.ok(aramco);
+  assert.equal(aramco.totalShares, 150);
+  assert.equal(aramco.outOfPocketCostSar, 3950);
+});
+
 

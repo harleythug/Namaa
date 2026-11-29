@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { onRequestPost } from './gemini';
+import { formatConciseAdvisorReply, onRequestPost } from './gemini';
 
 function makeRequest(body: unknown): Request {
   return new Request('https://example.pages.dev/api/gemini', {
@@ -119,4 +119,36 @@ test('Smart Advisor handlers use gemini-2.5-flash as primary model without incom
   assert.equal(legacyAdvisorBody.includes('runAdvisorWithFlashFallback('), true);
   assert.equal(legacyAdvisorBody.includes('thinkingLevel'), false);
 });
+
+test('formatConciseAdvisorReply enforces max 5 short lines and strips markdown headers/bold', () => {
+  const verbose = [
+    '### عنوان طويل',
+    '**السطر الأول:** محفظتك جيدة.',
+    '',
+    'السطر الثاني: تركزك في الطاقة مرتفع.',
+    'السطر الثالث: استثمر الأرباح في المصارف.',
+    'السطر الرابع: أرباحك تنمو بثبات.',
+    'السطر الخامس: اشترِ 10 أسهم جديدة والقرار لك.',
+    'السطر السادس: سطر زائد يجب حذفه.',
+    'السطر السابع: سطر إضافي آخر.',
+  ].join('\n');
+
+  const formatted = formatConciseAdvisorReply(verbose, 'fallback');
+  const lines = formatted.split('\n');
+  assert.equal(lines.length, 5);
+  assert.equal(formatted.includes('###'), false);
+  assert.equal(formatted.includes('**'), false);
+  assert.equal(formatted.includes('السطر السادس'), false);
+});
+
+test('Gemini function prioritizes Saudi Stock Exchange (Tadawul) quotes and concise human 5-line advisor prompt', () => {
+  const geminiFnPath = path.resolve(process.cwd(), 'functions', 'api', 'gemini.ts');
+  const geminiSource = fs.readFileSync(geminiFnPath, 'utf8');
+
+  assert.equal(geminiSource.includes('fetchTadawulBatchQuotes'), true);
+  assert.equal(geminiSource.includes('سوق الأسهم السعودي (تداول)'), true);
+  assert.equal(geminiSource.includes('بحد أقصى 5 أسطر قصيرة'), true);
+  assert.equal(geminiSource.includes('الزبدة'), true);
+});
+
 

@@ -37,6 +37,24 @@ export function normalizeArabicDigits(input: string): string {
 }
 
 /**
+ * Strips the Yahoo ".SR" suffix from Saudi Tadawul symbols (e.g. "2222.SR" -> "2222")
+ * while keeping international symbols like "AAPL" untouched.
+ */
+export function stripTadawulSuffix(symbol: string): string {
+  return normalizeArabicDigits(String(symbol ?? ''))
+    .trim()
+    .toUpperCase()
+    .replace(/\.SR$/i, '');
+}
+
+/**
+ * Canonical lookup key so legacy "2222.SR" and clean "2222" map to the exact same holding.
+ */
+export function canonicalSymbolKey(symbol: string): string {
+  return stripTadawulSuffix(symbol);
+}
+
+/**
  * Extracts the numeric company code from a stock symbol (e.g. "2222.SR" -> 2222, "1120" -> 1120).
  * Returns null for purely alphabetic tickers like "AAPL" or "SCHD".
  */
@@ -162,12 +180,13 @@ export function calculatePortfolioSummary(
 ): PortfolioSummary {
   const assetMap = new Map<string, StockAsset>();
   for (const asset of assets) {
-    assetMap.set(asset.symbol.toUpperCase(), asset);
+    const key = canonicalSymbolKey(asset.symbol);
+    assetMap.set(key, asset);
   }
 
   const accumulators = new Map<string, HoldingAccumulator>();
   const getAcc = (symbol: string): HoldingAccumulator => {
-    const key = symbol.toUpperCase();
+    const key = canonicalSymbolKey(symbol);
     let acc = accumulators.get(key);
     if (!acc) {
       acc = {
@@ -191,7 +210,7 @@ export function calculatePortfolioSummary(
   let totalProfitsReinvestedSar = 0;
 
   for (const tx of orderedTx) {
-    const key = tx.symbol.toUpperCase();
+    const key = canonicalSymbolKey(tx.symbol);
     const acc = getAcc(key);
 
     if (tx.type === 'dividend') {
@@ -294,12 +313,13 @@ export function calculatePortfolioSummary(
 
   for (const [key, acc] of accumulators.entries()) {
     if (acc.totalShares <= 0.00001) continue;
+    const isSaudiCode = /^\d{4}$/.test(key);
     const asset: StockAsset = assetMap.get(key) ?? {
       symbol: key,
       name: key,
       sector: 'أخرى',
-      market: key.endsWith('.SR') ? 'TADAWUL' : 'US',
-      currency: key.endsWith('.SR') ? 'SAR' : 'USD',
+      market: isSaudiCode ? 'TADAWUL' : 'US',
+      currency: isSaudiCode ? 'SAR' : 'USD',
       currentPrice: 0,
       changePercent: 0,
       dividendYieldPercent: 0,

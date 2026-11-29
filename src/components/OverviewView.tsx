@@ -17,7 +17,7 @@ import type {
   PortfolioSummary,
   TransactionType,
 } from '../types/portfolio';
-import { formatShares } from '../utils/portfolioMath';
+import { formatShares, stripTadawulSuffix } from '../utils/portfolioMath';
 import { Money, SharesDisplay, SignedPercent } from './Formatters';
 
 interface OverviewViewProps {
@@ -563,7 +563,9 @@ function DesktopHoldingRow({
       <td className="py-4 pr-6 pl-3">
         <div className="font-semibold text-slate-950">{holding.asset.name}</div>
         <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
-          <span className="font-mono font-medium text-slate-600 num-ltr">{holding.asset.symbol}</span>
+          <span className="font-mono font-medium text-slate-600 num-ltr">
+            {stripTadawulSuffix(holding.asset.symbol)}
+          </span>
           <span aria-hidden="true">·</span>
           <span>{holding.asset.sector}</span>
           <span aria-hidden="true">·</span>
@@ -771,7 +773,7 @@ function MobileHoldingRow({
         <div className="min-w-0">
           <h4 className="truncate text-sm font-bold text-slate-950">{holding.asset.name}</h4>
           <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-xs text-slate-500">
-            <span className="font-mono num-ltr">{holding.asset.symbol}</span>
+            <span className="font-mono num-ltr">{stripTadawulSuffix(holding.asset.symbol)}</span>
             <span aria-hidden="true">·</span>
             <span>{holding.asset.sector}</span>
             <span aria-hidden="true">·</span>

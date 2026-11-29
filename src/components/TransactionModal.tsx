@@ -11,12 +11,14 @@ import type {
 } from '../types/portfolio';
 import { POPULAR_STOCKS_CATALOG } from '../data/seedPortfolio';
 import {
+  canonicalSymbolKey,
   compareSymbolsByCompanyNumber,
   computeBuySplit,
   extractAutoLookupCode,
   formatSar,
   formatShares,
   normalizeArabicDigits,
+  stripTadawulSuffix,
   toSar,
 } from '../utils/portfolioMath';
 import { lookupStockByQuery } from '../services/api';
@@ -130,7 +132,7 @@ export function TransactionModal({
     // If opened from Watchlist "شراء وإضافة للمحفظة"
     if (prefillWatchlistItem) {
       const existing = sortedAssets.find(
-        (a) => a.symbol.toUpperCase() === prefillWatchlistItem.symbol.toUpperCase()
+        (a) => canonicalSymbolKey(a.symbol) === canonicalSymbolKey(prefillWatchlistItem.symbol)
       );
       if (existing) {
         setStockMode('existing');
@@ -139,7 +141,7 @@ export function TransactionModal({
       } else {
         setStockMode('new');
         setSelectedSymbol('');
-        setNewSymbol(prefillWatchlistItem.symbol);
+        setNewSymbol(stripTadawulSuffix(prefillWatchlistItem.symbol));
         setNewName(prefillWatchlistItem.name);
         setNewSector(prefillWatchlistItem.sector);
         setNewMarket(prefillWatchlistItem.market);
@@ -209,7 +211,8 @@ export function TransactionModal({
       const result = await lookupStockByQuery(query);
       if (reqId !== lookupRequestIdRef.current) return;
 
-      setNewSymbol(result.symbol);
+      const cleanReturnedSymbol = stripTadawulSuffix(result.symbol);
+      setNewSymbol(cleanReturnedSymbol);
       setNewName(result.name);
       setNewSector(result.sector);
       setNewMarket(result.market);
@@ -226,7 +229,7 @@ export function TransactionModal({
           ? 'ملاحظة الزكاة: الشركة تدفع الزكاة.'
           : 'ملاحظة الزكاة: الشركة لا تدفع الزكاة.';
       setLookupFeedback(
-        `تم جلب سعر ${result.name} (${result.symbol}) تلقائياً: ${result.currentPrice} ${
+        `تم جلب سعر ${result.name} (${cleanReturnedSymbol}) تلقائياً: ${result.currentPrice} ${
           result.currency === 'USD' ? '$' : 'ر.س'
         } من ${result.sourceName}. ${zakatLabel} ${result.zakatNote}`
       );
@@ -316,7 +319,9 @@ export function TransactionModal({
   };
 
   const handlePickCatalog = (item: (typeof POPULAR_STOCKS_CATALOG)[number]) => {
-    const existing = sortedAssets.find((a) => a.symbol === item.symbol);
+    const existing = sortedAssets.find(
+      (a) => canonicalSymbolKey(a.symbol) === canonicalSymbolKey(item.symbol)
+    );
     if (existing) {
       setStockMode('existing');
       setSelectedSymbol(existing.symbol);
@@ -324,9 +329,10 @@ export function TransactionModal({
       setLookupFeedback(`تم اختيار ${existing.name} المسجل مسبقاً في محفظتك.`);
       return;
     }
-    setLookupInput(item.symbol.replace('.SR', ''));
-    lastLookedUpQueryRef.current = item.symbol.replace('.SR', '').toUpperCase();
-    setNewSymbol(item.symbol);
+    const cleanSym = stripTadawulSuffix(item.symbol);
+    setLookupInput(cleanSym);
+    lastLookedUpQueryRef.current = cleanSym.toUpperCase();
+    setNewSymbol(cleanSym);
     setNewName(item.name);
     setNewSector(item.sector);
     setNewMarket(item.market);
@@ -353,7 +359,7 @@ export function TransactionModal({
     let createdAsset: StockAsset | undefined;
 
     if (stockMode === 'new' && txType === 'buy') {
-      const cleanSym = newSymbol.trim().toUpperCase();
+      const cleanSym = stripTadawulSuffix(newSymbol);
       const cleanName = newName.trim();
       if (!cleanSym || !cleanName) {
         setFormError('يرجى إدخال رمز السهم واسم الشركة (أو اختيارها من القائمة السريعة).');
@@ -363,8 +369,11 @@ export function TransactionModal({
         setFormError('يرجى إدخال سعر شراء صالح أكبر من الصفر.');
         return;
       }
-      targetSymbol = cleanSym;
-      if (!assets.some((a) => a.symbol.toUpperCase() === cleanSym)) {
+      const matchedExisting = assets.find(
+        (a) => canonicalSymbolKey(a.symbol) === canonicalSymbolKey(cleanSym)
+      );
+      targetSymbol = matchedExisting ? matchedExisting.symbol : cleanSym;
+      if (!matchedExisting) {
         createdAsset = {
           symbol: cleanSym,
           name: cleanName,
@@ -715,7 +724,7 @@ export function TransactionModal({
                       type="text"
                       value={newSymbol}
                       onChange={(e) => {
-                        const val = e.target.value;
+                        const val = e.target.value.replace(/\.sr$/i, '');
                         setNewSymbol(val);
                         const fourDigit = extractAutoLookupCode(val);
                         if (fourDigit && fourDigit !== lastLookedUpQueryRef.current) {
@@ -723,7 +732,7 @@ export function TransactionModal({
                           void performSmartLookup(fourDigit);
                         }
                       }}
-                      placeholder="مثال: 2010.SR أو AAPL"
+                      placeholder="مثال: 2010 أو AAPL"
                       className="min-h-[40px] w-full rounded-xl border border-stone-200 bg-white px-3 text-sm font-mono num-ltr"
                     />
                   </div>

@@ -34,7 +34,7 @@ import {
   SEED_PORTFOLIO,
   type PortfolioState,
 } from './data/seedPortfolio';
-import { calculatePortfolioSummary } from './utils/portfolioMath';
+import { calculatePortfolioSummary, canonicalSymbolKey } from './utils/portfolioMath';
 import { refreshLivePrices, researchPortfolioZakat } from './services/api';
 import { auth, googleProvider } from './firebase';
 import {
@@ -427,6 +427,7 @@ export default function App() {
     const map: Record<string, number> = {};
     for (const h of summary.holdings) {
       map[h.asset.symbol.toUpperCase()] = h.totalShares;
+      map[canonicalSymbolKey(h.asset.symbol)] = h.totalShares;
     }
     return map;
   }, [summary.holdings]);
@@ -443,7 +444,9 @@ export default function App() {
         setPortfolio((prev) => ({
           ...prev,
           assets: prev.assets.map((asset) => {
-            const live = result.prices[asset.symbol.toUpperCase()];
+            const live =
+              result.prices[asset.symbol.toUpperCase()] ??
+              result.prices[canonicalSymbolKey(asset.symbol)];
             if (!live) return asset;
             return {
               ...asset,

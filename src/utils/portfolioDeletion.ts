@@ -4,6 +4,7 @@ import {
   type WatchlistItem,
   type ZakatSettings,
 } from '../types/portfolio';
+import { canonicalSymbolKey } from './portfolioMath';
 
 export type DeleteDataScope = 'portfolio' | 'watchlist' | 'all';
 
@@ -16,19 +17,20 @@ export interface AppDataSnapshot {
 
 /**
  * Removes a single stock asset and all of its associated transactions
- * (case-insensitive by symbol) while leaving all other holdings intact.
+ * (matching both bare Tadawul codes like "2222" and legacy "2222.SR")
+ * while leaving all other holdings intact.
  */
 export function removeStockFromPortfolio(
   portfolio: PortfolioState,
   symbol: string
 ): PortfolioState {
-  const target = symbol.trim().toUpperCase();
+  const target = canonicalSymbolKey(symbol);
   if (!target) return portfolio;
 
   return {
-    assets: portfolio.assets.filter((a) => a.symbol.trim().toUpperCase() !== target),
+    assets: portfolio.assets.filter((a) => canonicalSymbolKey(a.symbol) !== target),
     transactions: portfolio.transactions.filter(
-      (tx) => tx.symbol.trim().toUpperCase() !== target
+      (tx) => canonicalSymbolKey(tx.symbol) !== target
     ),
   };
 }
