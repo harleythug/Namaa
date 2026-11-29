@@ -63,6 +63,23 @@ test('validates password reset mode with email only', () => {
 
 test('maps Firebase auth error codes to clear Arabic guidance', () => {
   assert.ok(mapFirebaseAuthError('auth/operation-not-allowed').includes('Firebase'));
+  assert.ok(
+    mapFirebaseAuthError('auth/operation-not-allowed', { provider: 'google' }).includes('Google')
+  );
+  assert.ok(
+    mapFirebaseAuthError('auth/unauthorized-domain', {
+      hostname: 'ais-dev-example.run.app',
+      provider: 'google',
+    }).includes('ais-dev-example.run.app')
+  );
+  assert.ok(
+    mapFirebaseAuthError('auth/unauthorized-domain', {
+      hostname: 'ais-dev-example.run.app',
+      provider: 'google',
+    }).includes('Authorized domains')
+  );
+  assert.ok(mapFirebaseAuthError('auth/configuration-not-found').includes('Authentication'));
+  assert.ok(mapFirebaseAuthError('auth/some-future-code').includes('auth/some-future-code'));
   assert.ok(mapFirebaseAuthError('auth/email-already-in-use').includes('مسجل مسبقاً'));
   assert.ok(mapFirebaseAuthError('auth/invalid-credential').includes('غير صحيحة'));
   assert.equal(mapFirebaseAuthError('auth/popup-closed-by-user'), '');

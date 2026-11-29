@@ -1,4 +1,11 @@
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import {
+  extractGoogleFinanceArabicName,
+  findTadawulCompanyByArabicQuery,
+  findTadawulCompanyByCode,
+  parseTadawulServletCompanies,
+  translateTadawulSector,
+} from '../../src/data/tadawulCompanies';
 
 export interface CloudflareEnv {
   GEMINI_API_KEY?: string;
@@ -132,10 +139,20 @@ interface LiveQuoteResult {
   sourceUrl: string;
   longName?: string;
   peRatio?: number;
+  sector?: string;
 }
 
 const SAUDI_EXCHANGE_SOURCE_NAME = 'سوق الأسهم السعودي (تداول)';
 const SAUDI_EXCHANGE_SOURCE_URL = 'https://www.saudiexchange.sa/';
+const SAUDI_EXCHANGE_DIRECTORY_URL =
+  'https://www.saudiexchange.sa/tadawul.eportal.theme.helper/ThemeSearchUtilityServlet?lang=ar';
+
+let cachedLiveTadawulDirectory: {
+  expiresAt: number;
+  companies: Map<string, { name: string; sector?: string }>;
+} | null = null;
+
+const cachedWebArabicNames = new Map<string, string | null>();
 
 function stripTadawulSuffix(symbol: string): string {
   return symbol.trim().toUpperCase().replace(/\.SR$/i, '');
@@ -146,7 +163,122 @@ function extractTadawulCode(symbol: string): string | null {
   return /^\d{4}$/.test(cleaned) ? cleaned : null;
 }
 
-const ARABIC_TO_TICKER_HINTS: Array<{
+/**
+ * Attempts to fetch the official live Arabic company directory directly from saudiexchange.sa.
+ * Caches successful fetches for 6 hours and blocked/failed attempts for 10 minutes to keep lookups fast.
+ */
+async function fetchLiveTadawulDirectory(): Promise<Map<string, { name: string; sector?: string }>> {
+  const now = Date.now();
+  if (cachedLiveTadawulDirectory && now < cachedLiveTadawulDirectory.expiresAt) {
+    return cachedLiveTadawulDirectory.companies;
+  }
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2200);
+    const res = await fetch(SAUDI_EXCHANGE_DIRECTORY_URL, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/125.0.0.0 Safari/537.36',
+        'Accept-Language': 'ar-SA,ar;q=0.9',
+        Accept: 'application/json, text/plain, */*',
+      },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+
+    if (res.ok) {
+      const data = await res.json();
+      const companies = parseTadawulServletCompanies(data);
+      if (companies.size > 0) {
+        cachedLiveTadawulDirectory = {
+          expiresAt: now + 6 * 60 * 60 * 1000,
+          companies,
+        };
+        return companies;
+      }
+    }
+  } catch {
+    // Gracefully fall back to official Tadawul directory + live Arabic lookup
+  }
+
+  const empty = new Map<string, { name: string; sector?: string }>();
+  cachedLiveTadawulDirectory = {
+    expiresAt: now + 10 * 60 * 1000,
+    companies: empty,
+  };
+  return empty;
+}
+
+/**
+ * Fetches live Arabic Tadawul company name for any listed Main Market or Nomu stock
+ * not yet covered in the static directory (e.g., new IPOs or Nomu companies).
+ */
+async function fetchTadawulArabicNameFromWeb(code: string): Promise<string | null> {
+  if (cachedWebArabicNames.has(code)) {
+    return cachedWebArabicNames.get(code) ?? null;
+  }
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    const res = await fetch(`https://www.google.com/finance/quote/${encodeURIComponent(code)}:TADAWUL?hl=ar`, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; NamaaPortfolio/1.0)',
+        'Accept-Language': 'ar-SA,ar;q=0.9',
+      },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) {
+      cachedWebArabicNames.set(code, null);
+      return null;
+    }
+    const html = await res.text();
+    const arabicName = extractGoogleFinanceArabicName(html);
+    cachedWebArabicNames.set(code, arabicName);
+    return arabicName;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveOfficialTadawulCompany(
+  code: string,
+  fallbackEnglishName?: string,
+  fallbackSector?: string
+): Promise<{ name: string; sector: string; yieldPercent?: number; peRatio?: number }> {
+  const staticEntry = findTadawulCompanyByCode(code);
+  const liveDir = await fetchLiveTadawulDirectory();
+  const liveTadawulEntry = liveDir.get(code);
+
+  if (liveTadawulEntry) {
+    return {
+      name: liveTadawulEntry.name,
+      sector:
+        liveTadawulEntry.sector ||
+        staticEntry?.sector ||
+        translateTadawulSector(fallbackSector),
+      yieldPercent: staticEntry?.yieldPercent,
+      peRatio: staticEntry?.peRatio,
+    };
+  }
+
+  if (staticEntry) {
+    return {
+      name: staticEntry.name,
+      sector: staticEntry.sector,
+      yieldPercent: staticEntry.yieldPercent,
+      peRatio: staticEntry.peRatio,
+    };
+  }
+
+  const liveArabicWebName = await fetchTadawulArabicNameFromWeb(code);
+  return {
+    name: liveArabicWebName || fallbackEnglishName || code,
+    sector: translateTadawulSector(fallbackSector),
+  };
+}
+
+const US_TICKER_HINTS: Array<{
   keywords: string[];
   symbol: string;
   name: string;
@@ -154,16 +286,6 @@ const ARABIC_TO_TICKER_HINTS: Array<{
   yieldPercent: number;
   peRatio?: number;
 }> = [
-  { keywords: ['أرامكو', 'ارامكو', '2222'], symbol: '2222', name: 'أرامكو السعودية', sector: 'الطاقة', yieldPercent: 6.4, peRatio: 16.2 },
-  { keywords: ['الراجحي', 'راجحي', '1120'], symbol: '1120', name: 'مصرف الراجحي', sector: 'المصارف', yieldPercent: 3.0, peRatio: 20.5 },
-  { keywords: ['الاتصالات', 'اتصالات', 'stc', '7010'], symbol: '7010', name: 'شركة الاتصالات السعودية (stc)', sector: 'الاتصالات', yieldPercent: 5.3, peRatio: 14.8 },
-  { keywords: ['الأهلي', 'الاهلي', '1180'], symbol: '1180', name: 'البنك الأهلي السعودي', sector: 'المصارف', yieldPercent: 5.1, peRatio: 10.6 },
-  { keywords: ['الإنماء', 'الانماء', '1150'], symbol: '1150', name: 'مصرف الإنماء', sector: 'المصارف', yieldPercent: 3.9, peRatio: 14.1 },
-  { keywords: ['سابك', '2010'], symbol: '2010', name: 'سابك', sector: 'المواد الأساسية', yieldPercent: 4.8, peRatio: 28.4 },
-  { keywords: ['المراعي', '2280'], symbol: '2280', name: 'المراعي', sector: 'إنتاج الأغذية', yieldPercent: 1.8, peRatio: 24.5 },
-  { keywords: ['معادن', '1211'], symbol: '1211', name: 'معادن', sector: 'المواد الأساسية', yieldPercent: 0, peRatio: 31.2 },
-  { keywords: ['الكهرباء', '5110'], symbol: '5110', name: 'السعودية للكهرباء', sector: 'المرافق العامة', yieldPercent: 4.2, peRatio: 18.0 },
-  { keywords: ['الحبيب', 'سليمان الحبيب', '4013'], symbol: '4013', name: 'سليمان الحبيب', sector: 'الرعاية الصحية', yieldPercent: 1.6, peRatio: 42.0 },
   { keywords: ['أبل', 'ابل', 'apple', 'aapl'], symbol: 'AAPL', name: 'أبل (Apple)', sector: 'التقنية', yieldPercent: 0.45, peRatio: 32.5 },
   { keywords: ['مايكروسوفت', 'microsoft', 'msft'], symbol: 'MSFT', name: 'مايكروسوفت (Microsoft)', sector: 'التقنية', yieldPercent: 0.72, peRatio: 33.8 },
 ];
@@ -227,6 +349,7 @@ async function fetchTadawulBatchQuotes(codes: string[]): Promise<Map<string, Liv
       const peRaw = Number(row.d?.[5]);
       const peRatio = Number.isFinite(peRaw) && peRaw > 0 ? Math.round(peRaw * 100) / 100 : undefined;
       const description = typeof row.d?.[1] === 'string' ? row.d[1].trim() : undefined;
+      const sector = typeof row.d?.[6] === 'string' ? row.d[6].trim() : undefined;
 
       result.set(code, {
         symbol: code,
@@ -238,6 +361,7 @@ async function fetchTadawulBatchQuotes(codes: string[]): Promise<Map<string, Liv
         sourceUrl: SAUDI_EXCHANGE_SOURCE_URL,
         longName: description || undefined,
         peRatio,
+        sector,
       });
     }
   } catch {
@@ -500,6 +624,8 @@ async function handlePrices(body: Record<string, unknown>, env: CloudflareEnv): 
       currency: 'SAR' | 'USD';
       sourceName: string;
       asOf: string;
+      officialName?: string;
+      officialSector?: string;
     }
   > = {};
   const sources: Array<{ title: string; uri: string }> = [];
@@ -516,14 +642,21 @@ async function handlePrices(body: Record<string, unknown>, env: CloudflareEnv): 
   const tadawulCodes: string[] = [];
   sanitized.forEach((item) => {
     const code = extractTadawulCode(item.symbol);
-    if (code && item.market === 'TADAWUL') {
-      tadawulCodes.push(code);
-    } else if (code) {
+    if (code) {
       tadawulCodes.push(code);
     }
   });
 
   const tadawulQuotes = await fetchTadawulBatchQuotes(tadawulCodes);
+  const resolvedTadawulMeta = new Map<string, { name: string; sector: string }>();
+  await Promise.all(
+    Array.from(new Set(tadawulCodes)).map(async (code) => {
+      const q = tadawulQuotes.get(code);
+      const info = await resolveOfficialTadawulCompany(code, q?.longName, q?.sector);
+      resolvedTadawulMeta.set(code, { name: info.name, sector: info.sector });
+    })
+  );
+
   const remainingForYahoo: typeof sanitized = [];
   let hasTadawul = false;
 
@@ -531,6 +664,7 @@ async function handlePrices(body: Record<string, unknown>, env: CloudflareEnv): 
     const code = extractTadawulCode(item.symbol);
     const tQuote = code ? tadawulQuotes.get(code) : undefined;
     if (tQuote) {
+      const official = code ? resolvedTadawulMeta.get(code) : undefined;
       const priceEntry = {
         symbol: code ?? tQuote.symbol,
         price: tQuote.price,
@@ -538,6 +672,7 @@ async function handlePrices(body: Record<string, unknown>, env: CloudflareEnv): 
         currency: tQuote.currency,
         sourceName: tQuote.sourceName,
         asOf: tQuote.asOf,
+        ...(official ? { officialName: official.name, officialSector: official.sector } : {}),
       };
       validPrices[item.symbol] = priceEntry;
       if (code && code !== item.symbol) {
@@ -701,11 +836,12 @@ async function handleLookup(body: Record<string, unknown>, env: CloudflareEnv): 
   }
 
   const lower = query.toLowerCase();
-  const hint = ARABIC_TO_TICKER_HINTS.find((h) =>
+  const tadawulMatch = findTadawulCompanyByArabicQuery(query);
+  const usHint = US_TICKER_HINTS.find((h) =>
     h.keywords.some((kw) => lower.includes(kw.toLowerCase()))
   );
 
-  let candidateSymbol = hint?.symbol;
+  let candidateSymbol = tadawulMatch?.code ?? usHint?.symbol;
   if (!candidateSymbol) {
     const tadawulFromQuery = extractTadawulCode(query);
     if (tadawulFromQuery) {
@@ -730,25 +866,37 @@ async function handleLookup(body: Record<string, unknown>, env: CloudflareEnv): 
 
     if (quote) {
       const cleanSymbol = isTadawul ? stripTadawulSuffix(quote.symbol) : quote.symbol;
+      const officialTadawul = tadawulCode
+        ? await resolveOfficialTadawulCompany(tadawulCode, quote.longName, quote.sector)
+        : null;
+      const resolvedName = isTadawul
+        ? officialTadawul?.name || tadawulMatch?.name || quote.longName || cleanSymbol
+        : usHint?.name || quote.longName || cleanSymbol;
+      const resolvedSector = isTadawul
+        ? officialTadawul?.sector || tadawulMatch?.sector || translateTadawulSector(quote.sector)
+        : usHint?.sector || 'السوق الأمريكي';
+      const resolvedYield = officialTadawul?.yieldPercent ?? tadawulMatch?.yieldPercent ?? usHint?.yieldPercent ?? 0;
+      const resolvedPe = quote.peRatio ?? officialTadawul?.peRatio ?? tadawulMatch?.peRatio ?? usHint?.peRatio;
+
       const zakatStatus = isTadawul ? 'company_pays' : 'investor_pays';
       const zakatNote = isTadawul
         ? 'شركة مساهمة سعودية مدرجة في تداول — تدفع الزكاة لهيئة الزكاة والضريبة والجمارك سنوياً.'
         : 'شركة / صندوق خارج السوق السعودي — الشركة لا تدفع الزكاة عن المساهمين، ويلزم المستثمر حساب زكاتها.';
       const dividendMonths = isTadawul
-        ? hint?.yieldPercent && hint.yieldPercent >= 4
+        ? resolvedYield >= 4
           ? [3, 6, 9, 12]
           : [4, 10]
         : [3, 6, 9, 12];
       return jsonResponse({
         symbol: cleanSymbol,
-        name: hint?.name || quote.longName || cleanSymbol,
-        sector: hint?.sector || (isTadawul ? 'السوق السعودي' : 'السوق الأمريكي'),
+        name: resolvedName,
+        sector: resolvedSector,
         market: isTadawul ? 'TADAWUL' : 'US',
         currency: quote.currency,
         currentPrice: quote.price,
         changePercent: quote.changePercent,
-        dividendYieldPercent: hint?.yieldPercent ?? 0,
-        peRatio: quote.peRatio ?? hint?.peRatio,
+        dividendYieldPercent: resolvedYield,
+        peRatio: resolvedPe,
         zakatStatus,
         zakatNote,
         purificationRatioPercent: 0,

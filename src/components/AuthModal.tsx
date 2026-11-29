@@ -32,7 +32,7 @@ export function AuthModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-950/50 p-3 sm:p-4 backdrop-blur-xs"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -41,9 +41,9 @@ export function AuthModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="auth-modal-title"
-        className="w-full max-w-md overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-2xl"
+        className="flex max-h-[92vh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-2xl"
       >
-        <div className="flex items-start justify-between gap-3 border-b border-stone-200 bg-[#F8F7F4] px-5 py-4">
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-stone-200 bg-[#F8F7F4] px-5 py-3.5">
           <div className="space-y-1">
             <div className="flex items-center gap-2">
               <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#0F5132]/10 text-[#0F5132]">
@@ -67,7 +67,7 @@ export function AuthModal({
           </button>
         </div>
 
-        <div className="p-5">
+        <div className="overflow-y-auto p-5">
           <EmailPasswordAuthForm
             idPrefix="modal-auth"
             onEmailSignIn={onEmailSignIn}

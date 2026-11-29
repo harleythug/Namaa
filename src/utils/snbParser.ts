@@ -1,4 +1,5 @@
 import { round2, round4, toSar } from './portfolioMath';
+import { findTadawulCompanyByCode } from '../data/tadawulCompanies';
 import type { RawStatementEvent } from './statementClassifier';
 import type { CurrencyCode, MarketType } from '../types/portfolio';
 
@@ -171,6 +172,11 @@ function addDaysIso(isoDate: string, daysDelta: number): string {
 }
 
 function cleanCompanyName(rawDesc: string, symbol: string): { name: string; sector: string } {
+  const tadawulOfficial = findTadawulCompanyByCode(symbol);
+  if (tadawulOfficial) {
+    return { name: tadawulOfficial.name, sector: tadawulOfficial.sector };
+  }
+
   const known = SAUDI_STOCK_DIRECTORY[symbol];
   if (known) return known;
 

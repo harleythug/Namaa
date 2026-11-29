@@ -122,6 +122,8 @@ export interface LivePriceUpdateItem {
   currency: CurrencyCode;
   sourceName: string;
   asOf: string;
+  officialName?: string;
+  officialSector?: string;
 }
 
 export interface LivePriceRefreshResponse {

@@ -347,7 +347,10 @@ export default function App() {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
       const code = (err as { code?: string })?.code;
-      const mapped = mapFirebaseAuthError(code);
+      const mapped = mapFirebaseAuthError(code, {
+        hostname: typeof window !== 'undefined' ? window.location.hostname : undefined,
+        provider: 'google',
+      });
       if (mapped) {
         throw new Error(mapped);
       }
@@ -360,7 +363,12 @@ export default function App() {
       await signInWithEmailAndPassword(auth, email, password);
     } catch (err) {
       const code = (err as { code?: string })?.code;
-      throw new Error(mapFirebaseAuthError(code));
+      throw new Error(
+        mapFirebaseAuthError(code, {
+          hostname: typeof window !== 'undefined' ? window.location.hostname : undefined,
+          provider: 'email',
+        })
+      );
     }
   };
 
@@ -375,7 +383,12 @@ export default function App() {
       void sendEmailVerification(cred.user).catch(() => {});
     } catch (err) {
       const code = (err as { code?: string })?.code;
-      throw new Error(mapFirebaseAuthError(code));
+      throw new Error(
+        mapFirebaseAuthError(code, {
+          hostname: typeof window !== 'undefined' ? window.location.hostname : undefined,
+          provider: 'email',
+        })
+      );
     }
   };
 
@@ -384,7 +397,12 @@ export default function App() {
       await sendPasswordResetEmail(auth, email);
     } catch (err) {
       const code = (err as { code?: string })?.code;
-      throw new Error(mapFirebaseAuthError(code));
+      throw new Error(
+        mapFirebaseAuthError(code, {
+          hostname: typeof window !== 'undefined' ? window.location.hostname : undefined,
+          provider: 'email',
+        })
+      );
     }
   };
 
@@ -450,6 +468,16 @@ export default function App() {
             if (!live) return asset;
             return {
               ...asset,
+              name:
+                asset.market === 'TADAWUL' && live.officialName
+                  ? live.officialName
+                  : asset.name,
+              sector:
+                asset.market === 'TADAWUL' &&
+                live.officialSector &&
+                (!asset.sector || asset.sector === 'عام' || asset.sector === 'السوق السعودي')
+                  ? live.officialSector
+                  : asset.sector,
               currentPrice: live.price,
               changePercent: live.changePercent,
               priceSource: live.sourceName,
