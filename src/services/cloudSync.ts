@@ -1,15 +1,20 @@
 import {
   collection,
-  deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
+  getDocsFromServer,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
   updateDoc,
   where,
   writeBatch,
+  type DocumentReference,
+  type Query,
+  type Unsubscribe,
 } from 'firebase/firestore';
 import { db } from '../firebase';
 import { handleFirestoreError, OperationType } from '../utils/firestoreError';
@@ -27,6 +32,59 @@ export interface CloudPortfolioPayload {
   zakatSettings: ZakatSettings;
   monthlyDividendGoalSar: number;
   watchlist: WatchlistItem[];
+  updatedAtMs?: number | null;
+}
+
+export interface CloudPortfolioMetaSnapshot {
+  exists: boolean;
+  updatedAtMs: number | null;
+}
+
+function extractTimestampMs(raw: unknown): number | null {
+  if (raw && typeof raw === 'object' && typeof (raw as { toMillis?: unknown }).toMillis === 'function') {
+    const ms = (raw as { toMillis: () => number }).toMillis();
+    return Number.isFinite(ms) ? ms : null;
+  }
+  return null;
+}
+
+function isOfflineFirestoreError(err: unknown): boolean {
+  const code = (err as { code?: string })?.code ?? '';
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return (
+    code === 'unavailable' ||
+    msg.includes('client is offline') ||
+    msg.includes('failed to get document because the client is offline') ||
+    msg.includes('network')
+  );
+}
+
+async function readDocSmart(ref: DocumentReference, fromServer: boolean) {
+  if (!fromServer) {
+    return getDoc(ref);
+  }
+  try {
+    return await getDocFromServer(ref);
+  } catch (err) {
+    if (isOfflineFirestoreError(err)) {
+      return getDoc(ref);
+    }
+    throw err;
+  }
+}
+
+async function readQuerySmart(q: Query, fromServer: boolean) {
+  if (!fromServer) {
+    return getDocs(q);
+  }
+  try {
+    return await getDocsFromServer(q);
+  } catch (err) {
+    if (isOfflineFirestoreError(err)) {
+      return getDocs(q);
+    }
+    throw err;
+  }
 }
 
 /**
@@ -180,12 +238,17 @@ function buildWatchlistPayload(
 
 /**
  * Loads the authenticated user's cloud portfolio, Zakat settings, freedom goal, and watchlist from Firestore.
+ * Defaults to server-fresh reads so deletions/edits on another device are never masked by stale local SDK cache.
  */
-export async function loadCloudPortfolio(uid: string): Promise<CloudPortfolioPayload | null> {
+export async function loadCloudPortfolio(
+  uid: string,
+  options?: { fromServer?: boolean }
+): Promise<CloudPortfolioPayload | null> {
+  const fromServer = options?.fromServer ?? true;
   const userDocPath = `users/${uid}`;
   let userSnap;
   try {
-    userSnap = await getDoc(doc(db, 'users', uid));
+    userSnap = await readDocSmart(doc(db, 'users', uid), fromServer);
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, userDocPath);
   }
@@ -195,6 +258,7 @@ export async function loadCloudPortfolio(uid: string): Promise<CloudPortfolioPay
   }
 
   const metaData = userSnap.data();
+  const updatedAtMs = extractTimestampMs(metaData.updatedAt);
   const zakatSettings: ZakatSettings = {
     excludeCompanyPaidZakat:
       typeof metaData.excludeCompanyPaidZakat === 'boolean'
@@ -214,8 +278,9 @@ export async function loadCloudPortfolio(uid: string): Promise<CloudPortfolioPay
 
   let assetsSnap;
   try {
-    assetsSnap = await getDocs(
-      query(collection(db, 'users', uid, 'assets'), where('ownerId', '==', uid))
+    assetsSnap = await readQuerySmart(
+      query(collection(db, 'users', uid, 'assets'), where('ownerId', '==', uid)),
+      fromServer
     );
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, `users/${uid}/assets`);
@@ -223,8 +288,9 @@ export async function loadCloudPortfolio(uid: string): Promise<CloudPortfolioPay
 
   let txSnap;
   try {
-    txSnap = await getDocs(
-      query(collection(db, 'users', uid, 'transactions'), where('ownerId', '==', uid))
+    txSnap = await readQuerySmart(
+      query(collection(db, 'users', uid, 'transactions'), where('ownerId', '==', uid)),
+      fromServer
     );
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, `users/${uid}/transactions`);
@@ -232,8 +298,9 @@ export async function loadCloudPortfolio(uid: string): Promise<CloudPortfolioPay
 
   let watchlistSnap;
   try {
-    watchlistSnap = await getDocs(
-      query(collection(db, 'users', uid, 'watchlist'), where('ownerId', '==', uid))
+    watchlistSnap = await readQuerySmart(
+      query(collection(db, 'users', uid, 'watchlist'), where('ownerId', '==', uid)),
+      fromServer
     );
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, `users/${uid}/watchlist`);
@@ -331,23 +398,26 @@ export async function loadCloudPortfolio(uid: string): Promise<CloudPortfolioPay
     zakatSettings,
     monthlyDividendGoalSar,
     watchlist,
+    updatedAtMs,
   };
 }
 
 /**
  * Persists the investor's full portfolio, Zakat settings, freedom goal, and watchlist to Firestore.
+ * Bumps `/users/{uid}.updatedAt` AFTER all subcollection batches finish so real-time listeners on
+ * other devices always read the complete committed state. Returns the committed server updatedAtMs.
  */
 export async function saveCloudPortfolio(
   uid: string,
   payload: CloudPortfolioPayload
-): Promise<void> {
+): Promise<number | null> {
   const userRef = doc(db, 'users', uid);
   const userPath = `users/${uid}`;
 
   // Step 1: Ensure parent `/users/{uid}` exists BEFORE subcollection writes (Master Gate!)
   let existingUserSnap;
   try {
-    existingUserSnap = await getDoc(userRef);
+    existingUserSnap = await readDocSmart(userRef, true);
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, userPath);
   }
@@ -475,64 +545,70 @@ export async function saveCloudPortfolio(
       handleFirestoreError(error, OperationType.WRITE, `users/${uid}`);
     }
   }
+
+  // Step 3: Touch parent updatedAt AFTER subcollection batches finish so other devices'
+  // real-time onSnapshot listeners pull a fully committed snapshot.
+  if (ops.length > 0) {
+    try {
+      await updateDoc(userRef, {
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, userPath);
+    }
+  }
+
+  try {
+    const committedSnap = await readDocSmart(userRef, true);
+    return committedSnap.exists() ? extractTimestampMs(committedSnap.data().updatedAt) : Date.now();
+  } catch {
+    return Date.now();
+  }
 }
 
 /**
- * Permanently deletes all cloud portfolio data for the signed-in user.
- * Deletes subcollections (assets, transactions, watchlist) first while the parent
- * `/users/{uid}` document still exists (Master Gate), then deletes `/users/{uid}`.
+ * Permanently clears all cloud portfolio data (assets, transactions, watchlist) and resets
+ * settings to defaults while preserving `/users/{uid}` with a fresh server `updatedAt` timestamp.
+ *
+ * Keeping `/users/{uid}` as an authoritative empty snapshot guarantees that any other signed-in
+ * device (e.g. mobile phone) immediately sees the newer empty state and wipes its local cache
+ * instead of treating the missing document as a brand-new account and re-uploading stale data.
  */
-export async function deleteCloudPortfolio(uid: string): Promise<void> {
-  const userRef = doc(db, 'users', uid);
-  const userPath = `users/${uid}`;
-
-  let existingUserSnap;
-  try {
-    existingUserSnap = await getDoc(userRef);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, userPath);
-  }
-
-  if (!existingUserSnap.exists()) {
-    return;
-  }
-
-  let assetsSnap;
-  let txsSnap;
-  let watchlistSnap;
-  try {
-    [assetsSnap, txsSnap, watchlistSnap] = await Promise.all([
-      getDocs(query(collection(db, 'users', uid, 'assets'), where('ownerId', '==', uid))),
-      getDocs(query(collection(db, 'users', uid, 'transactions'), where('ownerId', '==', uid))),
-      getDocs(query(collection(db, 'users', uid, 'watchlist'), where('ownerId', '==', uid))),
-    ]);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, `users/${uid}/assets`);
-  }
-
-  const subDocRefs = [
-    ...assetsSnap.docs.map((d) => doc(db, 'users', uid, 'assets', d.id)),
-    ...txsSnap.docs.map((d) => doc(db, 'users', uid, 'transactions', d.id)),
-    ...watchlistSnap.docs.map((d) => doc(db, 'users', uid, 'watchlist', d.id)),
-  ];
-
-  const CHUNK_SIZE = 400;
-  for (let i = 0; i < subDocRefs.length; i += CHUNK_SIZE) {
-    const batch = writeBatch(db);
-    for (const ref of subDocRefs.slice(i, i + CHUNK_SIZE)) {
-      batch.delete(ref);
-    }
-    try {
-      await batch.commit();
-    } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, `users/${uid}`);
-    }
-  }
-
-  try {
-    await deleteDoc(userRef);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, userPath);
-  }
+export async function deleteCloudPortfolio(uid: string): Promise<number | null> {
+  return saveCloudPortfolio(uid, {
+    portfolio: { assets: [], transactions: [] },
+    zakatSettings: { ...DEFAULT_ZAKAT_SETTINGS },
+    monthlyDividendGoalSar: 3000,
+    watchlist: [],
+  });
 }
 
+/**
+ * Subscribes to real-time updates on `/users/{uid}` so edits or deletions made on one device
+ * (e.g. laptop) propagate immediately to other signed-in devices (e.g. mobile phone).
+ */
+export function subscribeToCloudPortfolioMeta(
+  uid: string,
+  onMetaChange: (meta: CloudPortfolioMetaSnapshot) => void,
+  onError?: (error: Error) => void
+): Unsubscribe {
+  const userRef = doc(db, 'users', uid);
+  return onSnapshot(
+    userRef,
+    (snap) => {
+      // Skip local optimistic writes so we never self-echo before server timestamp settles
+      if (snap.metadata.hasPendingWrites) {
+        return;
+      }
+      onMetaChange({
+        exists: snap.exists(),
+        updatedAtMs: snap.exists() ? extractTimestampMs(snap.data().updatedAt) : null,
+      });
+    },
+    (error) => {
+      if (onError) {
+        onError(error);
+      }
+    }
+  );
+}

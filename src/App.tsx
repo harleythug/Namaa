@@ -41,6 +41,9 @@ import {
   deleteCloudPortfolio,
   loadCloudPortfolio,
   saveCloudPortfolio,
+  subscribeToCloudPortfolioMeta,
+  type CloudPortfolioMetaSnapshot,
+  type CloudPortfolioPayload,
 } from './services/cloudSync';
 import { OverviewView } from './components/OverviewView';
 import { AnalyticsView } from './components/AnalyticsView';
@@ -58,6 +61,12 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { mapFirebaseAuthError } from './utils/authValidation';
 import {
+  decideCloudSyncAction,
+  parseStoredCloudSyncMeta,
+  type CloudSyncTrigger,
+  type StoredCloudSyncMeta,
+} from './utils/cloudSyncReconcile';
+import {
   applyDeleteScope,
   removeStockFromPortfolio,
   type DeleteDataScope,
@@ -67,6 +76,25 @@ const STORAGE_KEY = 'namaa_investment_portfolio_v1';
 const ZAKAT_SETTINGS_KEY = 'namaa_zakat_settings_v1';
 const MONTHLY_GOAL_KEY = 'namaa_monthly_goal_v1';
 const WATCHLIST_KEY = 'namaa_watchlist_v1';
+const CLOUD_SYNC_META_KEY = 'namaa_cloud_sync_meta_v1';
+
+function readStoredSyncMeta(uid: string): StoredCloudSyncMeta | null {
+  try {
+    const parsed = parseStoredCloudSyncMeta(window.localStorage.getItem(CLOUD_SYNC_META_KEY));
+    if (!parsed || parsed.uid !== uid) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredSyncMeta(meta: StoredCloudSyncMeta): void {
+  try {
+    window.localStorage.setItem(CLOUD_SYNC_META_KEY, JSON.stringify(meta));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 const STARTER_WATCHLIST: WatchlistItem[] = [
   {
@@ -198,8 +226,12 @@ export default function App() {
   const [cloudSyncState, setCloudSyncState] = useState<CloudSyncState>('idle');
   const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
-  const isHydratingCloudRef = useRef(false);
+  const [userEditVersion, setUserEditVersion] = useState(0);
   const cloudReadyRef = useRef(false);
+  const isReconcilingRef = useRef(false);
+  const autoSaveTimerRef = useRef<number | null>(null);
+  const activeUserRef = useRef<User | null>(null);
+  activeUserRef.current = user;
 
   const [modalState, setModalState] = useState<{
     open: boolean;
@@ -259,46 +291,149 @@ export default function App() {
     }
   }, [watchlist]);
 
-  const hydrateOrPushCloudPortfolio = useCallback(async (signedInUser: User) => {
-    setCloudSyncState('syncing');
-    setCloudSyncError(null);
-    try {
-      const cloudData = await loadCloudPortfolio(signedInUser.uid);
-      if (cloudData) {
-        isHydratingCloudRef.current = true;
-        setPortfolio(cloudData.portfolio);
-        setZakatSettings(cloudData.zakatSettings);
-        if (
-          typeof cloudData.monthlyDividendGoalSar === 'number' &&
-          cloudData.monthlyDividendGoalSar >= 100
-        ) {
-          setMonthlyDividendGoalSar(cloudData.monthlyDividendGoalSar);
-        }
-        if (Array.isArray(cloudData.watchlist)) {
-          setWatchlist(cloudData.watchlist);
-        }
-        setTimeout(() => {
-          isHydratingCloudRef.current = false;
-        }, 0);
-      } else {
-        const snapshot = latestStateRef.current;
-        await saveCloudPortfolio(signedInUser.uid, {
-          portfolio: snapshot.portfolio,
-          zakatSettings: snapshot.zakatSettings,
-          monthlyDividendGoalSar: snapshot.monthlyDividendGoalSar,
-          watchlist: snapshot.watchlist,
-        });
-      }
-      cloudReadyRef.current = true;
-      setCloudSyncState('synced');
-    } catch {
-      cloudReadyRef.current = false;
-      setCloudSyncState('error');
-      setCloudSyncError('تعذرت المزامنة السحابية مؤقتاً، بياناتك محفوظة محلياً.');
+  const markUserMutation = useCallback(() => {
+    const currentUser = activeUserRef.current;
+    if (currentUser) {
+      const prevMeta = readStoredSyncMeta(currentUser.uid);
+      writeStoredSyncMeta({
+        uid: currentUser.uid,
+        lastSyncedCloudUpdatedAtMs: prevMeta?.lastSyncedCloudUpdatedAtMs ?? null,
+        hasUnsyncedLocalChanges: true,
+      });
     }
+    setUserEditVersion((v) => v + 1);
   }, []);
 
-  // Listen to Firebase Auth state and hydrate/push cloud portfolio immediately for any signed-in email or Google user
+  const applyPulledCloudState = useCallback((uid: string, cloudData: CloudPortfolioPayload) => {
+    setPortfolio(cloudData.portfolio);
+    setZakatSettings(cloudData.zakatSettings);
+    const nextGoal =
+      typeof cloudData.monthlyDividendGoalSar === 'number' &&
+      cloudData.monthlyDividendGoalSar >= 100
+        ? cloudData.monthlyDividendGoalSar
+        : 3000;
+    setMonthlyDividendGoalSar(nextGoal);
+    const nextWatchlist = Array.isArray(cloudData.watchlist) ? cloudData.watchlist : [];
+    setWatchlist(nextWatchlist);
+
+    if (cloudData.portfolio.assets.length === 0) {
+      setPriceSources([]);
+      setZakatSources([]);
+    }
+
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(cloudData.portfolio));
+      window.localStorage.setItem(ZAKAT_SETTINGS_KEY, JSON.stringify(cloudData.zakatSettings));
+      window.localStorage.setItem(MONTHLY_GOAL_KEY, String(nextGoal));
+      window.localStorage.setItem(WATCHLIST_KEY, JSON.stringify(nextWatchlist));
+    } catch {
+      // Ignore storage errors
+    }
+
+    writeStoredSyncMeta({
+      uid,
+      lastSyncedCloudUpdatedAtMs: cloudData.updatedAtMs ?? Date.now(),
+      hasUnsyncedLocalChanges: false,
+    });
+  }, []);
+
+  const applyClearedStateFromCloud = useCallback((uid: string) => {
+    const emptySnapshot = applyDeleteScope(latestStateRef.current, 'all');
+    setPortfolio(emptySnapshot.portfolio);
+    setWatchlist(emptySnapshot.watchlist);
+    setZakatSettings(emptySnapshot.zakatSettings);
+    setMonthlyDividendGoalSar(emptySnapshot.monthlyDividendGoalSar);
+    setPriceSources([]);
+    setZakatSources([]);
+
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(emptySnapshot.portfolio));
+      window.localStorage.setItem(WATCHLIST_KEY, JSON.stringify(emptySnapshot.watchlist));
+      window.localStorage.removeItem(ZAKAT_SETTINGS_KEY);
+      window.localStorage.removeItem(MONTHLY_GOAL_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+
+    writeStoredSyncMeta({
+      uid,
+      lastSyncedCloudUpdatedAtMs: null,
+      hasUnsyncedLocalChanges: false,
+    });
+  }, []);
+
+  const reconcileWithCloud = useCallback(
+    async (
+      signedInUser: User,
+      trigger: CloudSyncTrigger,
+      realtimeMeta?: CloudPortfolioMetaSnapshot
+    ) => {
+      const storedMeta = readStoredSyncMeta(signedInUser.uid);
+
+      // Fast-path check for real-time snapshot events so self-echoes never cause extra reads
+      if (trigger === 'realtime_snapshot' && realtimeMeta) {
+        const preDecision = decideCloudSyncAction({
+          trigger,
+          cloudExists: realtimeMeta.exists,
+          cloudUpdatedAtMs: realtimeMeta.updatedAtMs,
+          lastSyncedCloudUpdatedAtMs: storedMeta?.lastSyncedCloudUpdatedAtMs ?? null,
+          hasUnsyncedLocalChanges: storedMeta?.hasUnsyncedLocalChanges ?? false,
+          hasPreviouslySyncedAccount: storedMeta !== null,
+        });
+        if (preDecision === 'noop') {
+          return;
+        }
+      }
+
+      if (isReconcilingRef.current) return;
+      isReconcilingRef.current = true;
+      setCloudSyncState('syncing');
+      setCloudSyncError(null);
+
+      try {
+        const cloudData = await loadCloudPortfolio(signedInUser.uid, { fromServer: true });
+        const latestStoredMeta = readStoredSyncMeta(signedInUser.uid);
+        const decision = decideCloudSyncAction({
+          trigger,
+          cloudExists: cloudData !== null,
+          cloudUpdatedAtMs: cloudData?.updatedAtMs ?? null,
+          lastSyncedCloudUpdatedAtMs: latestStoredMeta?.lastSyncedCloudUpdatedAtMs ?? null,
+          hasUnsyncedLocalChanges: latestStoredMeta?.hasUnsyncedLocalChanges ?? false,
+          hasPreviouslySyncedAccount: latestStoredMeta !== null,
+        });
+
+        if (decision === 'pull_cloud' && cloudData) {
+          applyPulledCloudState(signedInUser.uid, cloudData);
+        } else if (decision === 'clear_local') {
+          applyClearedStateFromCloud(signedInUser.uid);
+        } else if (decision === 'push_local') {
+          const snapshot = latestStateRef.current;
+          const committedMs = await saveCloudPortfolio(signedInUser.uid, {
+            portfolio: snapshot.portfolio,
+            zakatSettings: snapshot.zakatSettings,
+            monthlyDividendGoalSar: snapshot.monthlyDividendGoalSar,
+            watchlist: snapshot.watchlist,
+          });
+          writeStoredSyncMeta({
+            uid: signedInUser.uid,
+            lastSyncedCloudUpdatedAtMs: committedMs ?? Date.now(),
+            hasUnsyncedLocalChanges: false,
+          });
+        }
+
+        cloudReadyRef.current = true;
+        setCloudSyncState('synced');
+      } catch {
+        setCloudSyncState('error');
+        setCloudSyncError('تعذرت المزامنة السحابية مؤقتاً، بياناتك محفوظة محلياً.');
+      } finally {
+        isReconcilingRef.current = false;
+      }
+    },
+    [applyClearedStateFromCloud, applyPulledCloudState]
+  );
+
+  // Listen to Firebase Auth state and reconcile cloud portfolio immediately for any signed-in user
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
       setUser(nextUser);
@@ -311,24 +446,73 @@ export default function App() {
         return;
       }
 
-      await hydrateOrPushCloudPortfolio(nextUser);
+      await reconcileWithCloud(nextUser, 'auth_hydrate');
     });
 
     return () => unsubscribe();
-  }, [hydrateOrPushCloudPortfolio]);
+  }, [reconcileWithCloud]);
 
-  // Debounced auto-save to Firestore whenever signed-in user modifies portfolio, Zakat, goal, or watchlist
+  // Real-time Firestore listener + tab-focus/online resume so edits & deletions on another device sync automatically
   useEffect(() => {
-    if (!user || !cloudReadyRef.current || isHydratingCloudRef.current) return;
+    if (!user) return;
 
-    const timer = window.setTimeout(async () => {
+    const unsubscribeMeta = subscribeToCloudPortfolioMeta(
+      user.uid,
+      (meta) => {
+        if (!cloudReadyRef.current) return;
+        void reconcileWithCloud(user, 'realtime_snapshot', meta);
+      },
+      () => {
+        // Keep manual sync working cleanly even if snapshot listener encounters transient errors
+      }
+    );
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && cloudReadyRef.current) {
+        void reconcileWithCloud(user, 'visibility_resume');
+      }
+    };
+
+    const handleOnline = () => {
+      if (cloudReadyRef.current) {
+        void reconcileWithCloud(user, 'visibility_resume');
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('online', handleOnline);
+
+    return () => {
+      unsubscribeMeta();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [user, reconcileWithCloud]);
+
+  // Debounced auto-save to Firestore ONLY when the user explicitly modifies portfolio, Zakat, goal, or watchlist
+  // (never triggered by automatic background live price refreshes or cloud hydration!)
+  useEffect(() => {
+    if (!user || !cloudReadyRef.current || userEditVersion === 0) return;
+
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+    }
+
+    autoSaveTimerRef.current = window.setTimeout(async () => {
+      autoSaveTimerRef.current = null;
       setCloudSyncState('syncing');
       try {
-        await saveCloudPortfolio(user.uid, {
-          portfolio,
-          zakatSettings,
-          monthlyDividendGoalSar,
-          watchlist,
+        const snapshot = latestStateRef.current;
+        const committedMs = await saveCloudPortfolio(user.uid, {
+          portfolio: snapshot.portfolio,
+          zakatSettings: snapshot.zakatSettings,
+          monthlyDividendGoalSar: snapshot.monthlyDividendGoalSar,
+          watchlist: snapshot.watchlist,
+        });
+        writeStoredSyncMeta({
+          uid: user.uid,
+          lastSyncedCloudUpdatedAtMs: committedMs ?? Date.now(),
+          hasUnsyncedLocalChanges: false,
         });
         setCloudSyncState('synced');
         setCloudSyncError(null);
@@ -338,8 +522,13 @@ export default function App() {
       }
     }, 1200);
 
-    return () => window.clearTimeout(timer);
-  }, [user, portfolio, zakatSettings, monthlyDividendGoalSar, watchlist]);
+    return () => {
+      if (autoSaveTimerRef.current !== null) {
+        window.clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+    };
+  }, [user, userEditVersion]);
 
   const handleGoogleSignIn = async () => {
     setCloudSyncError(null);
@@ -419,21 +608,7 @@ export default function App() {
 
   const handleManualCloudSync = async () => {
     if (!user) return;
-    setCloudSyncState('syncing');
-    setCloudSyncError(null);
-    try {
-      await saveCloudPortfolio(user.uid, {
-        portfolio,
-        zakatSettings,
-        monthlyDividendGoalSar,
-        watchlist,
-      });
-      cloudReadyRef.current = true;
-      setCloudSyncState('synced');
-    } catch {
-      setCloudSyncState('error');
-      setCloudSyncError('تعذرت المزامنة السحابية حالياً.');
-    }
+    await reconcileWithCloud(user, 'manual_sync');
   };
 
   const summary = useMemo(
@@ -537,6 +712,7 @@ export default function App() {
       }));
       setZakatSources(res.sources || []);
       setZakatCheckedAt(res.checkedAt);
+      markUserMutation();
     } catch (err) {
       setZakatError(
         err instanceof Error ? err.message : 'تعذر فحص حالة الزكاة من المواقع الموثوقة حالياً.'
@@ -544,7 +720,7 @@ export default function App() {
     } finally {
       setIsResearchingZakat(false);
     }
-  }, [summary.holdings]);
+  }, [markUserMutation, summary.holdings]);
 
   const handleUpdateAssetZakat = (
     symbol: string,
@@ -557,6 +733,17 @@ export default function App() {
         a.symbol.toUpperCase() === symUpper ? { ...a, ...patch } : a
       ),
     }));
+    markUserMutation();
+  };
+
+  const handleChangeZakatSettings = (next: ZakatSettings) => {
+    setZakatSettings(next);
+    markUserMutation();
+  };
+
+  const handleChangeMonthlyGoal = (nextGoal: number) => {
+    setMonthlyDividendGoalSar(nextGoal);
+    markUserMutation();
   };
 
   const handleOpenModal = (opts?: {
@@ -579,6 +766,7 @@ export default function App() {
       const filtered = prev.filter((w) => w.symbol.toUpperCase() !== item.symbol.toUpperCase());
       return [item, ...filtered];
     });
+    markUserMutation();
   };
 
   const handleUpdateWatchlistTarget = (symbol: string, targetPrice: number) => {
@@ -586,6 +774,7 @@ export default function App() {
     setWatchlist((prev) =>
       prev.map((w) => (w.symbol.toUpperCase() === symUpper ? { ...w, targetPrice } : w))
     );
+    markUserMutation();
   };
 
   const handleUpdateWatchlistPrices = (pricesBySymbol: Record<string, number>) => {
@@ -602,6 +791,7 @@ export default function App() {
   const handleDeleteWatchlistItem = (symbol: string) => {
     const symUpper = symbol.toUpperCase();
     setWatchlist((prev) => prev.filter((w) => w.symbol.toUpperCase() !== symUpper));
+    markUserMutation();
   };
 
   const handleBuyFromWatchlist = (item: WatchlistItem) => {
@@ -629,6 +819,7 @@ export default function App() {
         transactions: [...prev.transactions, newTx],
       };
     });
+    markUserMutation();
   };
 
   const handleDeleteTransaction = (id: string) => {
@@ -636,10 +827,12 @@ export default function App() {
       ...prev,
       transactions: prev.transactions.filter((tx) => tx.id !== id),
     }));
+    markUserMutation();
   };
 
   const handleDeleteStock = (symbol: string) => {
     setPortfolio((prev) => removeStockFromPortfolio(prev, symbol));
+    markUserMutation();
   };
 
   const handleStatementImportConfirm = (payload: {
@@ -667,6 +860,7 @@ export default function App() {
         transactions: [...prev.transactions, ...payload.transactions],
       };
     });
+    markUserMutation();
     setActiveTab('overview');
     if (nextAssetsList.length > 0) {
       void handleRefreshPrices(nextAssetsList);
@@ -675,15 +869,22 @@ export default function App() {
 
   const handleLoadExample10050 = () => {
     setPortfolio(EXAMPLE_100_50_PORTFOLIO);
+    markUserMutation();
     setActiveTab('overview');
   };
 
   const handleRestoreSeed = () => {
     setPortfolio(SEED_PORTFOLIO);
+    markUserMutation();
     setActiveTab('overview');
   };
 
   const handleDeleteData = async (scope: DeleteDataScope) => {
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+
     const nextSnapshot = applyDeleteScope(
       {
         portfolio,
@@ -694,7 +895,6 @@ export default function App() {
       scope
     );
 
-    isHydratingCloudRef.current = true;
     try {
       setPortfolio(nextSnapshot.portfolio);
       setWatchlist(nextSnapshot.watchlist);
@@ -715,16 +915,20 @@ export default function App() {
       if (user) {
         setCloudSyncState('syncing');
         setCloudSyncError(null);
-        if (scope === 'all') {
-          await deleteCloudPortfolio(user.uid);
-        } else {
-          await saveCloudPortfolio(user.uid, {
-            portfolio: nextSnapshot.portfolio,
-            zakatSettings: nextSnapshot.zakatSettings,
-            monthlyDividendGoalSar: nextSnapshot.monthlyDividendGoalSar,
-            watchlist: nextSnapshot.watchlist,
-          });
-        }
+        const committedMs =
+          scope === 'all'
+            ? await deleteCloudPortfolio(user.uid)
+            : await saveCloudPortfolio(user.uid, {
+                portfolio: nextSnapshot.portfolio,
+                zakatSettings: nextSnapshot.zakatSettings,
+                monthlyDividendGoalSar: nextSnapshot.monthlyDividendGoalSar,
+                watchlist: nextSnapshot.watchlist,
+              });
+        writeStoredSyncMeta({
+          uid: user.uid,
+          lastSyncedCloudUpdatedAtMs: committedMs ?? Date.now(),
+          hasUnsyncedLocalChanges: false,
+        });
         cloudReadyRef.current = true;
         setCloudSyncState('synced');
       }
@@ -735,13 +939,17 @@ export default function App() {
         setActiveTab('overview');
       }
     } catch {
+      if (user) {
+        const prevMeta = readStoredSyncMeta(user.uid);
+        writeStoredSyncMeta({
+          uid: user.uid,
+          lastSyncedCloudUpdatedAtMs: prevMeta?.lastSyncedCloudUpdatedAtMs ?? null,
+          hasUnsyncedLocalChanges: true,
+        });
+      }
       setCloudSyncState('error');
       setCloudSyncError('تم حذف البيانات محلياً لكن تعذر تحديث النسخة السحابية. اضغط «مزامنة» لإعادة المحاولة.');
       throw new Error('تعذر إتمام حذف النسخة السحابية حالياً. يرجى المحاولة مجدداً.');
-    } finally {
-      window.setTimeout(() => {
-        isHydratingCloudRef.current = false;
-      }, 0);
     }
   };
 
@@ -787,6 +995,7 @@ export default function App() {
       if (Array.isArray(parsed.watchlist)) {
         setWatchlist(parsed.watchlist);
       }
+      markUserMutation();
       return { ok: true, message: 'تم استيراد المحفظة بنجاح وتحديث كافة الحسابات.' };
     } catch {
       return { ok: false, message: 'تعذر قراءة الملف. تأكد أنه ملف JSON سليم.' };
@@ -955,7 +1164,7 @@ export default function App() {
               <AnalyticsView
                 summary={summary}
                 monthlyDividendGoalSar={monthlyDividendGoalSar}
-                onChangeMonthlyGoal={setMonthlyDividendGoalSar}
+                onChangeMonthlyGoal={handleChangeMonthlyGoal}
                 watchlist={watchlist}
                 onAddWatchlistItem={handleAddWatchlistItem}
                 onUpdateWatchlistTarget={handleUpdateWatchlistTarget}
@@ -975,7 +1184,7 @@ export default function App() {
               <ZakatView
                 summary={summary}
                 zakatSettings={zakatSettings}
-                onChangeZakatSettings={setZakatSettings}
+                onChangeZakatSettings={handleChangeZakatSettings}
                 onUpdateAssetZakat={handleUpdateAssetZakat}
                 onRunZakatResearch={handleRunZakatResearch}
                 isResearchingZakat={isResearchingZakat}

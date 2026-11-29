@@ -60,11 +60,19 @@ export function AccountSyncControl({
         <button
           type="button"
           onClick={onManualSync}
+          disabled={syncState === 'syncing'}
+          title={syncErrorMessage || 'مزامنة المحفظة السحابية'}
           aria-label="مزامنة المحفظة السحابية"
-          className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-stone-200 bg-white text-[#0F5132] hover:bg-stone-50"
+          className={`inline-flex h-10 w-10 items-center justify-center rounded-xl border transition-colors disabled:opacity-60 ${
+            syncState === 'error'
+              ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+              : 'border-stone-200 bg-white text-[#0F5132] hover:bg-stone-50'
+          }`}
         >
           {syncState === 'syncing' ? (
             <Loader2 className="h-4 w-4 animate-spin" />
+          ) : syncState === 'error' ? (
+            <RefreshCw className="h-4 w-4" />
           ) : (
             <CloudCheck className="h-4 w-4" />
           )}
