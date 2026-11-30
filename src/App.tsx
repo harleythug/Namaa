@@ -65,6 +65,8 @@ import { mapFirebaseAuthError } from './utils/authValidation';
 import {
   decideCloudSyncAction,
   parseStoredCloudSyncMeta,
+  shouldApplyPulledCloudSnapshot,
+  shouldProcessDeferredRealtimeSnapshot,
   type CloudSyncTrigger,
   type StoredCloudSyncMeta,
 } from './utils/cloudSyncReconcile';
@@ -245,6 +247,13 @@ export default function App() {
   const isReconcilingRef = useRef(false);
   const isSavingCloudRef = useRef(false);
   const pendingCloudSaveRef = useRef(false);
+  const localMutationSeqRef = useRef(0);
+  const lastFlushedMutationSeqRef = useRef(0);
+  const deferredRealtimeMetaRef = useRef<CloudPortfolioMetaSnapshot | null>(null);
+  const flushImmediateCloudSaveRef = useRef<((signedInUser: User) => Promise<void>) | null>(null);
+  const reconcileWithCloudRef = useRef<
+    ((signedInUser: User, trigger: CloudSyncTrigger, meta?: CloudPortfolioMetaSnapshot) => Promise<void>) | null
+  >(null);
   const activeUserRef = useRef<User | null>(null);
   activeUserRef.current = user;
 
@@ -315,6 +324,7 @@ export default function App() {
   }, [isSidebarOpen]);
 
   const markUserMutation = useCallback(() => {
+    localMutationSeqRef.current += 1;
     const currentUser = activeUserRef.current;
     if (currentUser) {
       const prevMeta = readStoredSyncMeta(currentUser.uid);
@@ -391,6 +401,20 @@ export default function App() {
       trigger: CloudSyncTrigger,
       realtimeMeta?: CloudPortfolioMetaSnapshot
     ) => {
+      const saveActive = isSavingCloudRef.current || pendingCloudSaveRef.current;
+
+      // Never let our own in-flight Firestore save echo back and pull stale subcollections
+      if (saveActive && trigger === 'realtime_snapshot') {
+        if (realtimeMeta) {
+          deferredRealtimeMetaRef.current = realtimeMeta;
+        }
+        return;
+      }
+
+      if (saveActive && trigger === 'visibility_resume') {
+        return;
+      }
+
       const storedMeta = readStoredSyncMeta(signedInUser.uid);
 
       // Fast-path check for real-time snapshot events so self-echoes never cause extra reads
@@ -402,6 +426,7 @@ export default function App() {
           lastSyncedCloudUpdatedAtMs: storedMeta?.lastSyncedCloudUpdatedAtMs ?? null,
           hasUnsyncedLocalChanges: storedMeta?.hasUnsyncedLocalChanges ?? false,
           hasPreviouslySyncedAccount: storedMeta !== null,
+          isLocalSaveInFlight: saveActive,
         });
         if (preDecision === 'noop') {
           return;
@@ -410,8 +435,11 @@ export default function App() {
 
       if (isReconcilingRef.current) return;
       isReconcilingRef.current = true;
+      const mutationSeqAtStart = localMutationSeqRef.current;
       setCloudSyncState('syncing');
       setCloudSyncError(null);
+
+      let shouldFlushPendingAfterReconcile = false;
 
       try {
         const cloudData = await loadCloudPortfolio(signedInUser.uid, { fromServer: true });
@@ -423,28 +451,58 @@ export default function App() {
           lastSyncedCloudUpdatedAtMs: latestStoredMeta?.lastSyncedCloudUpdatedAtMs ?? null,
           hasUnsyncedLocalChanges: latestStoredMeta?.hasUnsyncedLocalChanges ?? false,
           hasPreviouslySyncedAccount: latestStoredMeta !== null,
+          isLocalSaveInFlight: isSavingCloudRef.current || pendingCloudSaveRef.current,
+        });
+
+        const canApplyPulled = shouldApplyPulledCloudSnapshot({
+          mutationSeqAtStart,
+          currentMutationSeq: localMutationSeqRef.current,
+          isLocalSaveInFlight: isSavingCloudRef.current,
+          hasPendingLocalSave: pendingCloudSaveRef.current,
         });
 
         if (decision === 'pull_cloud' && cloudData) {
-          applyPulledCloudState(signedInUser.uid, cloudData);
+          if (canApplyPulled) {
+            applyPulledCloudState(signedInUser.uid, cloudData);
+          } else {
+            shouldFlushPendingAfterReconcile = true;
+          }
         } else if (decision === 'clear_local') {
-          applyClearedStateFromCloud(signedInUser.uid);
+          if (canApplyPulled) {
+            applyClearedStateFromCloud(signedInUser.uid);
+          } else {
+            shouldFlushPendingAfterReconcile = true;
+          }
         } else if (decision === 'push_local') {
-          const snapshot = latestStateRef.current;
-          const committedMs = await saveCloudPortfolio(signedInUser.uid, {
-            portfolio: snapshot.portfolio,
-            zakatSettings: snapshot.zakatSettings,
-            monthlyDividendGoalSar: snapshot.monthlyDividendGoalSar,
-            watchlist: snapshot.watchlist,
-          });
-          writeStoredSyncMeta({
-            uid: signedInUser.uid,
-            lastSyncedCloudUpdatedAtMs: committedMs ?? Date.now(),
-            hasUnsyncedLocalChanges: false,
-          });
+          const seqBeingPushed = localMutationSeqRef.current;
+          isSavingCloudRef.current = true;
+          try {
+            const snapshot = latestStateRef.current;
+            const committedMs = await saveCloudPortfolio(signedInUser.uid, {
+              portfolio: snapshot.portfolio,
+              zakatSettings: snapshot.zakatSettings,
+              monthlyDividendGoalSar: snapshot.monthlyDividendGoalSar,
+              watchlist: snapshot.watchlist,
+            });
+            const hasNewerLocalEdit = localMutationSeqRef.current !== seqBeingPushed;
+            writeStoredSyncMeta({
+              uid: signedInUser.uid,
+              lastSyncedCloudUpdatedAtMs: committedMs ?? Date.now(),
+              hasUnsyncedLocalChanges: hasNewerLocalEdit,
+            });
+            lastFlushedMutationSeqRef.current = seqBeingPushed;
+            if (hasNewerLocalEdit) {
+              shouldFlushPendingAfterReconcile = true;
+            }
+          } finally {
+            isSavingCloudRef.current = false;
+          }
         }
 
         cloudReadyRef.current = true;
+        if (localMutationSeqRef.current > lastFlushedMutationSeqRef.current) {
+          shouldFlushPendingAfterReconcile = true;
+        }
         setCloudSyncState('synced');
       } catch {
         setCloudSyncState('error');
@@ -452,9 +510,14 @@ export default function App() {
       } finally {
         isReconcilingRef.current = false;
       }
+
+      if (shouldFlushPendingAfterReconcile && !isSavingCloudRef.current) {
+        void flushImmediateCloudSaveRef.current?.(signedInUser);
+      }
     },
     [applyClearedStateFromCloud, applyPulledCloudState]
   );
+  reconcileWithCloudRef.current = reconcileWithCloud;
 
   // Listen to Firebase Auth state and reconcile cloud portfolio immediately for any signed-in user
   useEffect(() => {
@@ -521,12 +584,16 @@ export default function App() {
     }
 
     isSavingCloudRef.current = true;
+    deferredRealtimeMetaRef.current = null;
     setCloudSyncState('syncing');
     setCloudSyncError(null);
+
+    let lastCommittedMs: number | null = null;
 
     try {
       do {
         pendingCloudSaveRef.current = false;
+        const seqBeingSaved = localMutationSeqRef.current;
         const snapshot = latestStateRef.current;
         const committedMs = await saveCloudPortfolio(signedInUser.uid, {
           portfolio: snapshot.portfolio,
@@ -534,12 +601,19 @@ export default function App() {
           monthlyDividendGoalSar: snapshot.monthlyDividendGoalSar,
           watchlist: snapshot.watchlist,
         });
+        lastCommittedMs = committedMs ?? Date.now();
+        lastFlushedMutationSeqRef.current = seqBeingSaved;
+        const hasMorePending =
+          pendingCloudSaveRef.current || localMutationSeqRef.current !== seqBeingSaved;
         writeStoredSyncMeta({
           uid: signedInUser.uid,
-          lastSyncedCloudUpdatedAtMs: committedMs ?? Date.now(),
-          hasUnsyncedLocalChanges: false,
+          lastSyncedCloudUpdatedAtMs: lastCommittedMs,
+          hasUnsyncedLocalChanges: hasMorePending,
         });
-      } while (pendingCloudSaveRef.current);
+      } while (
+        pendingCloudSaveRef.current ||
+        localMutationSeqRef.current > lastFlushedMutationSeqRef.current
+      );
 
       setCloudSyncState('synced');
       setCloudSyncError(null);
@@ -549,7 +623,23 @@ export default function App() {
     } finally {
       isSavingCloudRef.current = false;
     }
+
+    // If a real-time snapshot arrived from ANOTHER device with a strictly newer timestamp while we were saving, process it now
+    const deferredMeta = deferredRealtimeMetaRef.current as CloudPortfolioMetaSnapshot | null;
+    deferredRealtimeMetaRef.current = null;
+    if (
+      deferredMeta &&
+      shouldProcessDeferredRealtimeSnapshot({
+        deferredExists: deferredMeta.exists,
+        deferredUpdatedAtMs: deferredMeta.updatedAtMs,
+        committedUpdatedAtMs: lastCommittedMs,
+        hasUnsyncedLocalChanges: localMutationSeqRef.current > lastFlushedMutationSeqRef.current,
+      })
+    ) {
+      void reconcileWithCloudRef.current?.(signedInUser, 'realtime_snapshot', deferredMeta);
+    }
   }, []);
+  flushImmediateCloudSaveRef.current = flushImmediateCloudSave;
 
   useEffect(() => {
     if (!user || !cloudReadyRef.current || userEditVersion === 0) return;
@@ -919,6 +1009,8 @@ export default function App() {
 
   const handleDeleteData = async (scope: DeleteDataScope) => {
     pendingCloudSaveRef.current = false;
+    localMutationSeqRef.current += 1;
+    const seqAtDelete = localMutationSeqRef.current;
 
     const nextSnapshot = applyDeleteScope(
       {
@@ -948,24 +1040,31 @@ export default function App() {
       }
 
       if (user) {
+        isSavingCloudRef.current = true;
+        deferredRealtimeMetaRef.current = null;
         setCloudSyncState('syncing');
         setCloudSyncError(null);
-        const committedMs =
-          scope === 'all'
-            ? await deleteCloudPortfolio(user.uid)
-            : await saveCloudPortfolio(user.uid, {
-                portfolio: nextSnapshot.portfolio,
-                zakatSettings: nextSnapshot.zakatSettings,
-                monthlyDividendGoalSar: nextSnapshot.monthlyDividendGoalSar,
-                watchlist: nextSnapshot.watchlist,
-              });
-        writeStoredSyncMeta({
-          uid: user.uid,
-          lastSyncedCloudUpdatedAtMs: committedMs ?? Date.now(),
-          hasUnsyncedLocalChanges: false,
-        });
-        cloudReadyRef.current = true;
-        setCloudSyncState('synced');
+        try {
+          const committedMs =
+            scope === 'all'
+              ? await deleteCloudPortfolio(user.uid)
+              : await saveCloudPortfolio(user.uid, {
+                  portfolio: nextSnapshot.portfolio,
+                  zakatSettings: nextSnapshot.zakatSettings,
+                  monthlyDividendGoalSar: nextSnapshot.monthlyDividendGoalSar,
+                  watchlist: nextSnapshot.watchlist,
+                });
+          lastFlushedMutationSeqRef.current = seqAtDelete;
+          writeStoredSyncMeta({
+            uid: user.uid,
+            lastSyncedCloudUpdatedAtMs: committedMs ?? Date.now(),
+            hasUnsyncedLocalChanges: false,
+          });
+          cloudReadyRef.current = true;
+          setCloudSyncState('synced');
+        } finally {
+          isSavingCloudRef.current = false;
+        }
       }
 
       if (scope === 'portfolio' || scope === 'all') {

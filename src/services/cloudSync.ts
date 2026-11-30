@@ -423,9 +423,13 @@ export async function saveCloudPortfolio(
   }
 
   const safeGoal = Math.min(10000000, Math.max(0, Number(payload.monthlyDividendGoalSar) || 3000));
+  const parentExisted = existingUserSnap.exists();
 
-  try {
-    if (!existingUserSnap.exists()) {
+  // Only create `/users/{uid}` in Step 1 when it does not exist yet (Master Gate).
+  // Do NOT bump `updatedAt` before subcollection batches commit, otherwise real-time
+  // `onSnapshot` listeners fire early and read stale subcollections before the new buy is saved.
+  if (!parentExisted) {
+    try {
       await setDoc(userRef, {
         ownerId: uid,
         excludeCompanyPaidZakat: payload.zakatSettings.excludeCompanyPaidZakat,
@@ -434,31 +438,20 @@ export async function saveCloudPortfolio(
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-    } else {
-      await updateDoc(userRef, {
-        excludeCompanyPaidZakat: payload.zakatSettings.excludeCompanyPaidZakat,
-        zakatBasis: payload.zakatSettings.zakatBasis,
-        monthlyDividendGoalSar: safeGoal,
-        updatedAt: serverTimestamp(),
-      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, userPath);
     }
-  } catch (error) {
-    handleFirestoreError(
-      error,
-      existingUserSnap.exists() ? OperationType.UPDATE : OperationType.CREATE,
-      userPath
-    );
   }
 
-  // Step 2: Fetch existing asset, transaction, and watchlist IDs to diff cleanly
+  // Step 2: Fetch server-fresh existing asset, transaction, and watchlist IDs to diff cleanly
   let existingAssetsSnap;
   let existingTxsSnap;
   let existingWatchlistSnap;
   try {
     [existingAssetsSnap, existingTxsSnap, existingWatchlistSnap] = await Promise.all([
-      getDocs(query(collection(db, 'users', uid, 'assets'), where('ownerId', '==', uid))),
-      getDocs(query(collection(db, 'users', uid, 'transactions'), where('ownerId', '==', uid))),
-      getDocs(query(collection(db, 'users', uid, 'watchlist'), where('ownerId', '==', uid))),
+      readQuerySmart(query(collection(db, 'users', uid, 'assets'), where('ownerId', '==', uid)), true),
+      readQuerySmart(query(collection(db, 'users', uid, 'transactions'), where('ownerId', '==', uid)), true),
+      readQuerySmart(query(collection(db, 'users', uid, 'watchlist'), where('ownerId', '==', uid)), true),
     ]);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, `users/${uid}/assets`);
@@ -546,11 +539,14 @@ export async function saveCloudPortfolio(
     }
   }
 
-  // Step 3: Touch parent updatedAt AFTER subcollection batches finish so other devices'
-  // real-time onSnapshot listeners pull a fully committed snapshot.
-  if (ops.length > 0) {
+  // Step 3: Commit parent settings + updatedAt AFTER all subcollection batches finish so
+  // real-time listeners on all devices only ever read the complete committed portfolio.
+  if (parentExisted || ops.length > 0) {
     try {
       await updateDoc(userRef, {
+        excludeCompanyPaidZakat: payload.zakatSettings.excludeCompanyPaidZakat,
+        zakatBasis: payload.zakatSettings.zakatBasis,
+        monthlyDividendGoalSar: safeGoal,
         updatedAt: serverTimestamp(),
       });
     } catch (error) {
