@@ -103,16 +103,37 @@ export function TransactionModal({
     setLookupFeedback(null);
     setNewSymbol('');
     setNewName('');
-    setNewSector('عام');
+    setNewSector('');
     setNewMarket('TADAWUL');
     setNewCurrency('SAR');
-    setNewYield('4.0');
+    setNewYield('');
     setNewZakatStatus('company_pays');
     setNewZakatNote('');
     setNewPurification(0);
     setNewDividendMonths([]);
     lastLookedUpQueryRef.current = '';
     lookupRequestIdRef.current += 1;
+  }, []);
+
+  const populateFormFromAsset = useCallback((asset: StockAsset, actionLabel: string) => {
+    const cleanSym = stripTadawulSuffix(asset.symbol);
+    setStockMode('new');
+    setSelectedSymbol(asset.symbol);
+    setLookupInput(cleanSym);
+    lastLookedUpQueryRef.current = cleanSym.toUpperCase();
+    setNewSymbol(cleanSym);
+    setNewName(asset.name);
+    setNewSector(asset.sector);
+    setNewMarket(asset.market);
+    setNewCurrency(asset.currency);
+    setNewYield(String(asset.dividendYieldPercent ?? 0));
+    setNewZakatStatus(asset.zakatStatus ?? (asset.market === 'TADAWUL' ? 'company_pays' : 'investor_pays'));
+    setNewZakatNote(asset.zakatNote ?? '');
+    setNewPurification(asset.purificationRatioPercent ?? 0);
+    setNewDividendMonths(asset.dividendMonths ?? []);
+    setPriceStr(String(asset.currentPrice));
+    setLookupSuccess(true);
+    setLookupFeedback(actionLabel);
   }, []);
 
   useEffect(() => {
@@ -129,19 +150,23 @@ export function TransactionModal({
     setBonusRatioPer('4');
     setSplitFactorStr('10');
 
-    // If opened from Watchlist "شراء وإضافة للمحفظة"
+    // 1) Opened from Watchlist "شراء وإضافة للمحفظة"
     if (prefillWatchlistItem) {
       const existing = sortedAssets.find(
         (a) => canonicalSymbolKey(a.symbol) === canonicalSymbolKey(prefillWatchlistItem.symbol)
       );
       if (existing) {
-        setStockMode('existing');
-        setSelectedSymbol(existing.symbol);
-        setPriceStr(String(existing.currentPrice));
+        populateFormFromAsset(
+          existing,
+          `تم تعبئة بيانات ${existing.name} (${stripTadawulSuffix(existing.symbol)}) بسعرها الحالي.`
+        );
       } else {
+        const cleanSym = stripTadawulSuffix(prefillWatchlistItem.symbol);
         setStockMode('new');
         setSelectedSymbol('');
-        setNewSymbol(stripTadawulSuffix(prefillWatchlistItem.symbol));
+        setLookupInput(cleanSym);
+        lastLookedUpQueryRef.current = cleanSym.toUpperCase();
+        setNewSymbol(cleanSym);
         setNewName(prefillWatchlistItem.name);
         setNewSector(prefillWatchlistItem.sector);
         setNewMarket(prefillWatchlistItem.market);
@@ -152,30 +177,32 @@ export function TransactionModal({
         setNewPurification(0);
         setNewDividendMonths([]);
         setPriceStr(String(prefillWatchlistItem.currentPrice));
+        setLookupSuccess(true);
         setLookupFeedback(`تم تحويل ${prefillWatchlistItem.name} من قائمة المتابعة بسعره الحالي.`);
       }
-    } else if (initialType === 'buy' && !initialSymbol) {
-      // General "شراء أسهم" always opens as a fresh new buy operation ready for a 4-digit company number
-      setStockMode('new');
-      setSelectedSymbol(sortedAssets[0]?.symbol ?? '');
-      setPriceStr('');
-    } else {
-      const hasExisting = sortedAssets.length > 0;
-      const defaultSym =
-        initialSymbol && sortedAssets.some((a) => a.symbol === initialSymbol)
-          ? initialSymbol
-          : sortedAssets[0]?.symbol ?? '';
-
-      if (hasExisting) {
-        setStockMode('existing');
-        setSelectedSymbol(defaultSym);
-        const asset = sortedAssets.find((a) => a.symbol === defaultSym);
-        setPriceStr(asset ? String(asset.currentPrice) : '');
+    } else if (initialSymbol) {
+      // 2) Opened from a specific company row button (شراء / بيع) — same new-operation form pre-filled with that company
+      const matched = sortedAssets.find(
+        (a) => canonicalSymbolKey(a.symbol) === canonicalSymbolKey(initialSymbol)
+      );
+      if (matched) {
+        const cleanSym = stripTadawulSuffix(matched.symbol);
+        populateFormFromAsset(
+          matched,
+          initialType === 'sell'
+            ? `تم تحديد ${matched.name} (${cleanSym}) — أدخل عدد الأسهم وسعر البيع.`
+            : `تم تحديد ${matched.name} (${cleanSym}) بنفس نموذج الشراء الجديد — أدخل عدد الأسهم لإتمام الشراء.`
+        );
       } else {
         setStockMode('new');
         setSelectedSymbol('');
         setPriceStr('');
       }
+    } else {
+      // 3) Any new operation starts completely empty — user enters the 4-digit symbol to auto-import company data
+      setStockMode('new');
+      setSelectedSymbol('');
+      setPriceStr('');
     }
 
     if (initialType === 'buy' && preferProfits && availableProfitPoolSar > 0) {
@@ -193,6 +220,7 @@ export function TransactionModal({
     sortedAssets,
     availableProfitPoolSar,
     resetNewStockFields,
+    populateFormFromAsset,
   ]);
 
   const performSmartLookup = useCallback(async (rawQuery: string) => {
@@ -246,7 +274,7 @@ export function TransactionModal({
 
   // Automatic lookup for non-numeric queries (e.g., US tickers like AAPL or Arabic company names) after a short pause
   useEffect(() => {
-    if (!isOpen || stockMode !== 'new' || txType !== 'buy') return;
+    if (!isOpen || stockMode !== 'new') return;
     const trimmed = normalizeArabicDigits(lookupInput).trim();
     if (!trimmed) return;
 
@@ -260,14 +288,19 @@ export function TransactionModal({
     }, 650);
 
     return () => window.clearTimeout(timer);
-  }, [isOpen, stockMode, txType, lookupInput, performSmartLookup]);
+  }, [isOpen, stockMode, lookupInput, performSmartLookup]);
 
   const activeAsset = useMemo(() => {
     if (stockMode === 'existing') {
       return sortedAssets.find((a) => a.symbol === selectedSymbol) ?? null;
     }
-    return null;
-  }, [stockMode, sortedAssets, selectedSymbol]);
+    const cleanNew = newSymbol.trim();
+    if (!cleanNew) return null;
+    return (
+      sortedAssets.find((a) => canonicalSymbolKey(a.symbol) === canonicalSymbolKey(cleanNew)) ??
+      null
+    );
+  }, [stockMode, sortedAssets, selectedSymbol, newSymbol]);
 
   const activeCurrency: CurrencyCode =
     stockMode === 'existing' ? activeAsset?.currency ?? 'SAR' : newCurrency;
@@ -275,7 +308,11 @@ export function TransactionModal({
   const sharesNum = Number(sharesStr) || 0;
   const priceNum = Number(priceStr) || 0;
   const customProfitNum = Number(customProfitSarStr) || 0;
-  const ownedSelectedShares = holdingSharesBySymbol[selectedSymbol.toUpperCase()] ?? 0;
+  const activeSymbolKey = stockMode === 'existing' ? selectedSymbol : newSymbol;
+  const ownedSelectedShares =
+    holdingSharesBySymbol[activeSymbolKey.trim().toUpperCase()] ??
+    holdingSharesBySymbol[canonicalSymbolKey(activeSymbolKey)] ??
+    0;
   const splitFactorNum = Number(splitFactorStr) || 0;
   const computedBonusShares = useMemo(() => {
     if (bonusInputMode === 'shares') return sharesNum;
@@ -309,11 +346,35 @@ export function TransactionModal({
     setLookupInput(rawValue);
     setLookupSuccess(false);
 
+    const normalized = normalizeArabicDigits(rawValue).trim().replace(/\.sr$/i, '');
+    if (/^[0-9A-Za-z.]{1,8}$/.test(normalized)) {
+      setNewSymbol(normalized.toUpperCase());
+    }
+
     const fourDigitCode = extractAutoLookupCode(rawValue);
     if (fourDigitCode && fourDigitCode !== lastLookedUpQueryRef.current) {
+      // Immediately pre-fill local metadata if the stock already exists, then refresh live market price
+      const existing = sortedAssets.find(
+        (a) => canonicalSymbolKey(a.symbol) === canonicalSymbolKey(fourDigitCode)
+      );
+      if (existing) {
+        setSelectedSymbol(existing.symbol);
+        setNewSymbol(stripTadawulSuffix(existing.symbol));
+        setNewName(existing.name);
+        setNewSector(existing.sector);
+        setNewMarket(existing.market);
+        setNewCurrency(existing.currency);
+        setNewYield(String(existing.dividendYieldPercent ?? 0));
+        setPriceStr(String(existing.currentPrice));
+      }
       void performSmartLookup(fourDigitCode);
     } else if (!rawValue.trim()) {
       lastLookedUpQueryRef.current = '';
+      setSelectedSymbol('');
+      setNewSymbol('');
+      setNewName('');
+      setNewSector('');
+      setPriceStr('');
       setLookupFeedback(null);
     }
   };
@@ -323,10 +384,10 @@ export function TransactionModal({
       (a) => canonicalSymbolKey(a.symbol) === canonicalSymbolKey(item.symbol)
     );
     if (existing) {
-      setStockMode('existing');
-      setSelectedSymbol(existing.symbol);
-      setPriceStr(String(existing.currentPrice));
-      setLookupFeedback(`تم اختيار ${existing.name} المسجل مسبقاً في محفظتك.`);
+      populateFormFromAsset(
+        existing,
+        `تم اختيار ${existing.name} (${stripTadawulSuffix(existing.symbol)}) المسجل مسبقاً في محفظتك.`
+      );
       return;
     }
     const cleanSym = stripTadawulSuffix(item.symbol);
@@ -358,41 +419,49 @@ export function TransactionModal({
     let targetSymbol = selectedSymbol.trim().toUpperCase();
     let createdAsset: StockAsset | undefined;
 
-    if (stockMode === 'new' && txType === 'buy') {
-      const cleanSym = stripTadawulSuffix(newSymbol);
+    if (stockMode === 'new') {
+      const cleanSym = stripTadawulSuffix(newSymbol || lookupInput);
       const cleanName = newName.trim();
-      if (!cleanSym || !cleanName) {
-        setFormError('يرجى إدخال رمز السهم واسم الشركة (أو اختيارها من القائمة السريعة).');
+      if (!cleanSym) {
+        setFormError('يرجى إدخال رمز الشركة (4 أرقام للسوق السعودي) لاستيراد بياناتها تلقائياً.');
         return;
       }
-      if (priceNum <= 0) {
-        setFormError('يرجى إدخال سعر شراء صالح أكبر من الصفر.');
-        return;
-      }
+
       const matchedExisting = assets.find(
         (a) => canonicalSymbolKey(a.symbol) === canonicalSymbolKey(cleanSym)
       );
       targetSymbol = matchedExisting ? matchedExisting.symbol : cleanSym;
-      if (!matchedExisting) {
-        createdAsset = {
-          symbol: cleanSym,
-          name: cleanName,
-          sector: newSector.trim() || 'عام',
-          market: newMarket,
-          currency: newCurrency,
-          currentPrice: priceNum,
-          changePercent: 0,
-          dividendYieldPercent: Math.max(0, Number(newYield) || 0),
-          priceSource: 'سعر الشراء المدخل',
-          zakatStatus: newZakatStatus,
-          zakatNote:
-            newZakatNote ||
-            (newMarket === 'TADAWUL'
-              ? 'شركة مساهمة سعودية تدفع الزكاة لهيئة الزكاة والضريبة والجمارك.'
-              : 'شركة / صندوق خارج السوق السعودي — الشركة لا تدفع الزكاة.'),
-          purificationRatioPercent: newPurification,
-          dividendMonths: newDividendMonths.length > 0 ? newDividendMonths : undefined,
-        };
+
+      if (txType === 'buy' || (txType === 'dividend' && !matchedExisting)) {
+        if (!cleanName && !matchedExisting) {
+          setFormError('يرجى إدخال رمز السهم واسم الشركة (أو انتظار استيرادها تلقائياً عند الرقم الرابع).');
+          return;
+        }
+        if (txType === 'buy' && priceNum <= 0) {
+          setFormError('يرجى إدخال سعر شراء صالح أكبر من الصفر.');
+          return;
+        }
+        if (!matchedExisting) {
+          createdAsset = {
+            symbol: cleanSym,
+            name: cleanName || cleanSym,
+            sector: newSector.trim() || 'السوق السعودي',
+            market: newMarket,
+            currency: newCurrency,
+            currentPrice: priceNum > 0 ? priceNum : 1,
+            changePercent: 0,
+            dividendYieldPercent: Math.max(0, Number(newYield) || 0),
+            priceSource: priceNum > 0 ? 'سعر السوق / الشراء' : 'تقديري',
+            zakatStatus: newZakatStatus,
+            zakatNote:
+              newZakatNote ||
+              (newMarket === 'TADAWUL'
+                ? 'شركة مساهمة سعودية تدفع الزكاة لهيئة الزكاة والضريبة والجمارك.'
+                : 'شركة / صندوق خارج السوق السعودي — الشركة لا تدفع الزكاة.'),
+            purificationRatioPercent: newPurification,
+            dividendMonths: newDividendMonths.length > 0 ? newDividendMonths : undefined,
+          };
+        }
       }
     } else {
       if (!targetSymbol) {
@@ -415,6 +484,7 @@ export function TransactionModal({
           totalAmountSar: Math.round(amount * 100) / 100,
           note: note.trim() || 'توزيعات أرباح نقدية مضافة لرصيد إعادة الاستثمار',
         },
+        newAsset: createdAsset,
       });
       onClose();
       return;
@@ -473,7 +543,10 @@ export function TransactionModal({
     }
 
     if (txType === 'sell') {
-      const owned = holdingSharesBySymbol[targetSymbol] ?? 0;
+      const owned =
+        holdingSharesBySymbol[targetSymbol] ??
+        holdingSharesBySymbol[canonicalSymbolKey(targetSymbol)] ??
+        0;
       if (sharesNum > owned + 0.0001) {
         setFormError(`لا يمكنك بيع أكثر من الكمية المملوكة حالياً (${formatShares(owned)} سهم).`);
         return;
@@ -575,17 +648,6 @@ export function TransactionModal({
                   onClick={() => {
                     setTxType(tab.id);
                     setFormError(null);
-                    if (tab.id === 'buy') {
-                      setStockMode('new');
-                      resetNewStockFields();
-                      setPriceStr('');
-                    } else if (sortedAssets.length > 0) {
-                      setStockMode('existing');
-                      const fallbackSym = selectedSymbol || sortedAssets[0].symbol;
-                      setSelectedSymbol(fallbackSym);
-                      const asset = sortedAssets.find((a) => a.symbol === fallbackSym);
-                      if (asset) setPriceStr(String(asset.currentPrice));
-                    }
                   }}
                   className={`min-h-[40px] rounded-lg px-2 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
                     isActive
@@ -608,13 +670,14 @@ export function TransactionModal({
               >
                 الشركة / السهم
               </label>
-              {txType === 'buy' && sortedAssets.length > 0 && (
+              {sortedAssets.length > 0 && (
                 <button
                   type="button"
                   onClick={() => {
                     if (stockMode === 'existing') {
                       setStockMode('new');
                       resetNewStockFields();
+                      setSelectedSymbol('');
                       setPriceStr('');
                     } else {
                       setStockMode('existing');
@@ -626,7 +689,7 @@ export function TransactionModal({
                   }}
                   className="text-xs font-semibold text-[#0F5132] hover:underline"
                 >
-                  {stockMode === 'existing' ? '+ عملية شراء جديدة برقم الشركة' : 'اختيار من شركاتي الحالية'}
+                  {stockMode === 'existing' ? '+ إدخال برقم الشركة' : 'اختيار من شركاتي الحالية'}
                 </button>
               )}
             </div>
@@ -1043,9 +1106,19 @@ export function TransactionModal({
           ) : (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div>
-                <label htmlFor="tx-shares" className="mb-1 block text-xs font-semibold text-slate-700">
-                  عدد الأسهم
-                </label>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label htmlFor="tx-shares" className="block text-xs font-semibold text-slate-700">
+                    عدد الأسهم
+                  </label>
+                  {txType === 'sell' && ownedSelectedShares > 0 && (
+                    <span className="text-[11px] font-medium text-slate-500">
+                      المملوك:{' '}
+                      <strong className="font-mono text-slate-800 num-ltr">
+                        {formatShares(ownedSelectedShares)}
+                      </strong>
+                    </span>
+                  )}
+                </div>
                 <input
                   id="tx-shares"
                   type="number"

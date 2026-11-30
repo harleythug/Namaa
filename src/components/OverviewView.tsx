@@ -724,19 +724,19 @@ function DesktopHoldingRow({
           <div className="flex items-center justify-end gap-1.5">
             <button
               type="button"
-              onClick={() => onOpenModal({ type: 'dividend', symbol: holding.asset.symbol })}
-              aria-label={`تسجيل أرباح لسهم ${holding.asset.name}`}
-              className="min-h-[34px] rounded-lg border border-stone-200 px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-stone-100 whitespace-nowrap"
+              onClick={() => onOpenModal({ type: 'buy', symbol: holding.asset.symbol })}
+              aria-label={`شراء أسهم في ${holding.asset.name}`}
+              className="min-h-[34px] rounded-lg border border-emerald-900/20 bg-emerald-50/70 px-3 py-1 text-xs font-semibold text-[#0F5132] transition-colors hover:bg-emerald-100 whitespace-nowrap"
             >
-              + ربح
+              شراء
             </button>
             <button
               type="button"
-              onClick={() => onOpenModal({ type: 'buy', symbol: holding.asset.symbol })}
-              aria-label={`شراء أسهم إضافية في ${holding.asset.name}`}
-              className="min-h-[34px] rounded-lg border border-emerald-900/20 bg-emerald-50/70 px-2.5 py-1 text-xs font-semibold text-[#0F5132] transition-colors hover:bg-emerald-100 whitespace-nowrap"
+              onClick={() => onOpenModal({ type: 'sell', symbol: holding.asset.symbol })}
+              aria-label={`بيع أسهم من ${holding.asset.name}`}
+              className="min-h-[34px] rounded-lg border border-stone-200 bg-white px-3 py-1 text-xs font-semibold text-slate-700 transition-colors hover:border-amber-300 hover:bg-amber-50 hover:text-amber-900 whitespace-nowrap"
             >
-              + شراء
+              بيع
             </button>
             <button
               type="button"
@@ -880,19 +880,19 @@ function MobileHoldingRow({
         <div className="flex items-center gap-2 pt-1">
           <button
             type="button"
-            onClick={() => onOpenModal({ type: 'dividend', symbol: holding.asset.symbol })}
-            aria-label={`تسجيل أرباح لسهم ${holding.asset.name}`}
-            className="flex-1 min-h-[40px] rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-stone-50"
-          >
-            تسجيل أرباح
-          </button>
-          <button
-            type="button"
             onClick={() => onOpenModal({ type: 'buy', symbol: holding.asset.symbol })}
             aria-label={`شراء أسهم في ${holding.asset.name}`}
             className="flex-1 min-h-[40px] rounded-xl border border-emerald-900/20 bg-emerald-50 px-3 py-2 text-xs font-semibold text-[#0F5132] hover:bg-emerald-100"
           >
-            شراء إضافي
+            شراء
+          </button>
+          <button
+            type="button"
+            onClick={() => onOpenModal({ type: 'sell', symbol: holding.asset.symbol })}
+            aria-label={`بيع أسهم من ${holding.asset.name}`}
+            className="flex-1 min-h-[40px] rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:border-amber-300 hover:bg-amber-50 hover:text-amber-900"
+          >
+            بيع
           </button>
           <button
             type="button"

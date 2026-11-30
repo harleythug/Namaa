@@ -12,6 +12,7 @@ export type CloudSyncState = 'idle' | 'syncing' | 'synced' | 'error';
 
 interface AccountSyncControlProps {
   variant: 'sidebar' | 'header';
+  forceShowOnDesktop?: boolean;
   user: User | null;
   isAuthLoading: boolean;
   syncState: CloudSyncState;
@@ -27,6 +28,7 @@ interface AccountSyncControlProps {
 
 export function AccountSyncControl({
   variant,
+  forceShowOnDesktop = false,
   user,
   isAuthLoading,
   syncState,
@@ -41,13 +43,14 @@ export function AccountSyncControl({
 }: AccountSyncControlProps) {
   if (variant === 'header') {
     if (isAuthLoading) return null;
+    const visibilityClass = forceShowOnDesktop ? '' : 'lg:hidden';
     if (!user) {
       return (
         <button
           type="button"
           onClick={onOpenAuth}
           aria-label="تسجيل الدخول للمزامنة السحابية"
-          className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-stone-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-800 hover:bg-stone-50 lg:hidden whitespace-nowrap"
+          className={`inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-stone-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-800 hover:bg-stone-50 whitespace-nowrap ${visibilityClass}`}
         >
           <Cloud className="h-4 w-4 text-[#0F5132]" />
           <span className="hidden sm:inline">مزامنة سحابية</span>
@@ -56,7 +59,7 @@ export function AccountSyncControl({
     }
 
     return (
-      <div className="flex items-center gap-1.5 lg:hidden">
+      <div className={`flex items-center gap-1.5 ${visibilityClass}`}>
         <button
           type="button"
           onClick={onManualSync}

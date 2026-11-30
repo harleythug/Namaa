@@ -3,6 +3,8 @@ import {
   BarChart3,
   BookOpen,
   LayoutGrid,
+  PanelRightClose,
+  PanelRightOpen,
   Plus,
   Scale,
   Sparkles,
@@ -77,6 +79,17 @@ const ZAKAT_SETTINGS_KEY = 'namaa_zakat_settings_v1';
 const MONTHLY_GOAL_KEY = 'namaa_monthly_goal_v1';
 const WATCHLIST_KEY = 'namaa_watchlist_v1';
 const CLOUD_SYNC_META_KEY = 'namaa_cloud_sync_meta_v1';
+const SIDEBAR_OPEN_KEY = 'namaa_sidebar_open_v1';
+
+function loadInitialSidebarOpen(): boolean {
+  try {
+    const raw = window.localStorage.getItem(SIDEBAR_OPEN_KEY);
+    if (raw === 'false') return false;
+    return true;
+  } catch {
+    return true;
+  }
+}
 
 function readStoredSyncMeta(uid: string): StoredCloudSyncMeta | null {
   try {
@@ -226,10 +239,12 @@ export default function App() {
   const [cloudSyncState, setCloudSyncState] = useState<CloudSyncState>('idle');
   const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
+  const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(loadInitialSidebarOpen);
   const [userEditVersion, setUserEditVersion] = useState(0);
   const cloudReadyRef = useRef(false);
   const isReconcilingRef = useRef(false);
-  const autoSaveTimerRef = useRef<number | null>(null);
+  const isSavingCloudRef = useRef(false);
+  const pendingCloudSaveRef = useRef(false);
   const activeUserRef = useRef<User | null>(null);
   activeUserRef.current = user;
 
@@ -290,6 +305,14 @@ export default function App() {
       // Ignore quota errors cleanly
     }
   }, [watchlist]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SIDEBAR_OPEN_KEY, String(isSidebarOpen));
+    } catch {
+      // Ignore quota errors cleanly
+    }
+  }, [isSidebarOpen]);
 
   const markUserMutation = useCallback(() => {
     const currentUser = activeUserRef.current;
@@ -489,46 +512,49 @@ export default function App() {
     };
   }, [user, reconcileWithCloud]);
 
-  // Debounced auto-save to Firestore ONLY when the user explicitly modifies portfolio, Zakat, goal, or watchlist
-  // (never triggered by automatic background live price refreshes or cloud hydration!)
-  useEffect(() => {
-    if (!user || !cloudReadyRef.current || userEditVersion === 0) return;
-
-    if (autoSaveTimerRef.current !== null) {
-      window.clearTimeout(autoSaveTimerRef.current);
+  // Immediate (zero-delay) cloud sync to Firestore whenever the user records or edits any data,
+  // using a serialized latest-snapshot queue so rapid back-to-back saves never race or drop updates.
+  const flushImmediateCloudSave = useCallback(async (signedInUser: User) => {
+    if (isSavingCloudRef.current) {
+      pendingCloudSaveRef.current = true;
+      return;
     }
 
-    autoSaveTimerRef.current = window.setTimeout(async () => {
-      autoSaveTimerRef.current = null;
-      setCloudSyncState('syncing');
-      try {
+    isSavingCloudRef.current = true;
+    setCloudSyncState('syncing');
+    setCloudSyncError(null);
+
+    try {
+      do {
+        pendingCloudSaveRef.current = false;
         const snapshot = latestStateRef.current;
-        const committedMs = await saveCloudPortfolio(user.uid, {
+        const committedMs = await saveCloudPortfolio(signedInUser.uid, {
           portfolio: snapshot.portfolio,
           zakatSettings: snapshot.zakatSettings,
           monthlyDividendGoalSar: snapshot.monthlyDividendGoalSar,
           watchlist: snapshot.watchlist,
         });
         writeStoredSyncMeta({
-          uid: user.uid,
+          uid: signedInUser.uid,
           lastSyncedCloudUpdatedAtMs: committedMs ?? Date.now(),
           hasUnsyncedLocalChanges: false,
         });
-        setCloudSyncState('synced');
-        setCloudSyncError(null);
-      } catch {
-        setCloudSyncState('error');
-        setCloudSyncError('تعذر حفظ آخر تعديل سحابياً، سيُعاد الحفظ عند المزامنة.');
-      }
-    }, 1200);
+      } while (pendingCloudSaveRef.current);
 
-    return () => {
-      if (autoSaveTimerRef.current !== null) {
-        window.clearTimeout(autoSaveTimerRef.current);
-        autoSaveTimerRef.current = null;
-      }
-    };
-  }, [user, userEditVersion]);
+      setCloudSyncState('synced');
+      setCloudSyncError(null);
+    } catch {
+      setCloudSyncState('error');
+      setCloudSyncError('تعذر حفظ آخر تعديل سحابياً، سيُعاد الحفظ عند المزامنة.');
+    } finally {
+      isSavingCloudRef.current = false;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!user || !cloudReadyRef.current || userEditVersion === 0) return;
+    void flushImmediateCloudSave(user);
+  }, [user, userEditVersion, flushImmediateCloudSave]);
 
   const handleGoogleSignIn = async () => {
     setCloudSyncError(null);
@@ -810,16 +836,28 @@ export default function App() {
       ...payload.transaction,
       id: `tx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     };
+    let nextAssetsList: StockAsset[] = [];
     setPortfolio((prev) => {
       const nextAssets = payload.newAsset
         ? [...prev.assets, payload.newAsset]
         : prev.assets;
+      nextAssetsList = nextAssets;
       return {
         assets: nextAssets,
         transactions: [...prev.transactions, newTx],
       };
     });
     markUserMutation();
+    if (payload.newAsset) {
+      void handleRefreshPrices([payload.newAsset]);
+    } else if (nextAssetsList.length > 0 && payload.transaction.type === 'buy') {
+      const target = nextAssetsList.find(
+        (a) => canonicalSymbolKey(a.symbol) === canonicalSymbolKey(payload.transaction.symbol)
+      );
+      if (target) {
+        void handleRefreshPrices([target]);
+      }
+    }
   };
 
   const handleDeleteTransaction = (id: string) => {
@@ -880,10 +918,7 @@ export default function App() {
   };
 
   const handleDeleteData = async (scope: DeleteDataScope) => {
-    if (autoSaveTimerRef.current !== null) {
-      window.clearTimeout(autoSaveTimerRef.current);
-      autoSaveTimerRef.current = null;
-    }
+    pendingCloudSaveRef.current = false;
 
     const nextSnapshot = applyDeleteScope(
       {
@@ -1008,26 +1043,39 @@ export default function App() {
   return (
     <div className="min-h-screen bg-[#F6F6F3] text-slate-900">
       <div className="no-print mx-auto flex min-h-screen max-w-[1440px]">
-        {/* Desktop Right-Side Navigation Sidebar (RTL, sticky viewport height) */}
-        <aside className="hidden w-64 shrink-0 flex-col border-l border-stone-200 bg-white lg:sticky lg:top-0 lg:flex lg:h-screen lg:overflow-y-auto">
-          <div className="flex h-16 items-center px-6 border-b border-stone-200">
-            <a
-              href="#top"
-              onClick={(e) => {
-                e.preventDefault();
-                setActiveTab('overview');
-              }}
-              className="flex items-center gap-2.5 text-xl font-bold tracking-tight text-slate-950 whitespace-nowrap"
-            >
-              <img
-                src="/icon.svg"
-                alt=""
-                aria-hidden="true"
-                className="h-7 w-7 rounded-lg shrink-0"
-              />
-              <span>نماء</span>
-            </a>
-          </div>
+        {/* Desktop Right-Side Navigation Sidebar (RTL, sticky viewport height, collapsible) */}
+        {isSidebarOpen && (
+          <aside
+            data-testid="desktop-sidebar"
+            className="hidden w-64 shrink-0 flex-col border-l border-stone-200 bg-white lg:sticky lg:top-0 lg:flex lg:h-screen lg:overflow-y-auto"
+          >
+            <div className="flex h-16 items-center justify-between px-5 border-b border-stone-200">
+              <a
+                href="#top"
+                onClick={(e) => {
+                  e.preventDefault();
+                  setActiveTab('overview');
+                }}
+                className="flex items-center gap-2.5 text-xl font-bold tracking-tight text-slate-950 whitespace-nowrap"
+              >
+                <img
+                  src="/icon.svg"
+                  alt=""
+                  aria-hidden="true"
+                  className="h-7 w-7 rounded-lg shrink-0"
+                />
+                <span>نماء</span>
+              </a>
+              <button
+                type="button"
+                onClick={() => setIsSidebarOpen(false)}
+                aria-label="إخفاء القائمة الجانبية"
+                title="إخفاء القائمة"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-xl text-slate-500 transition-colors hover:bg-stone-100 hover:text-slate-900"
+              >
+                <PanelRightClose className="h-4.5 w-4.5" />
+              </button>
+            </div>
 
           <nav aria-label="التنقل الرئيسي" className="flex-1 space-y-1 p-4">
             {NAV_ITEMS.map((item) => {
@@ -1093,23 +1141,52 @@ export default function App() {
               <span>حذف البيانات</span>
             </button>
           </div>
-        </aside>
+          </aside>
+        )}
 
         {/* Main Workspace Column */}
         <div className="flex min-w-0 flex-1 flex-col">
           {/* Sticky Top Bar (Compact 56px on Mobile, 64px on Desktop) */}
           <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-stone-200 bg-white/95 px-4 backdrop-blur-md sm:px-6 lg:h-16">
             <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                data-testid="toggle-sidebar-btn"
+                onClick={() => setIsSidebarOpen((prev) => !prev)}
+                aria-label={isSidebarOpen ? 'إخفاء القائمة الجانبية' : 'إظهار القائمة الجانبية'}
+                aria-expanded={isSidebarOpen}
+                title={isSidebarOpen ? 'إخفاء القائمة' : 'إظهار القائمة'}
+                className="hidden lg:inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-stone-100 hover:text-slate-950 shrink-0 whitespace-nowrap"
+              >
+                {isSidebarOpen ? (
+                  <>
+                    <PanelRightClose className="h-4 w-4 text-slate-600" />
+                    <span>إخفاء القائمة</span>
+                  </>
+                ) : (
+                  <>
+                    <PanelRightOpen className="h-4 w-4 text-[#0F5132]" />
+                    <span>إظهار القائمة</span>
+                  </>
+                )}
+              </button>
               <img
                 src="/icon.svg"
                 alt=""
                 aria-hidden="true"
-                className="h-6 w-6 rounded-md shrink-0 lg:hidden"
+                className={`h-6 w-6 rounded-md shrink-0 ${isSidebarOpen ? 'lg:hidden' : ''}`}
               />
-              <span className="text-lg font-bold tracking-tight text-slate-950 lg:hidden whitespace-nowrap shrink-0">
+              <span
+                className={`text-lg font-bold tracking-tight text-slate-950 whitespace-nowrap shrink-0 ${
+                  isSidebarOpen ? 'lg:hidden' : ''
+                }`}
+              >
                 نماء
               </span>
-              <span aria-hidden="true" className="text-stone-300 lg:hidden">
+              <span
+                aria-hidden="true"
+                className={`text-stone-300 ${isSidebarOpen ? 'lg:hidden' : ''}`}
+              >
                 /
               </span>
               <h1 className="truncate text-sm font-bold text-slate-900 sm:text-base">
@@ -1120,6 +1197,7 @@ export default function App() {
             <div className="flex items-center gap-2 shrink-0">
               <AccountSyncControl
                 variant="header"
+                forceShowOnDesktop={!isSidebarOpen}
                 user={user}
                 isAuthLoading={isAuthLoading}
                 syncState={cloudSyncState}
