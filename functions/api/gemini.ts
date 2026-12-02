@@ -1712,6 +1712,135 @@ async function handleStatement(body: Record<string, unknown>, env: CloudflareEnv
  * Reads GEMINI_API_KEY exclusively from context.env on the server side so
  * no API key is ever bundled into or exposed in the user's browser.
  */
+async function handleDividendAnnouncements(
+  body: Record<string, unknown>,
+  env: CloudflareEnv
+): Promise<Response> {
+  const symbolsInput = Array.isArray(body.symbols) ? body.symbols : [];
+  if (symbolsInput.length === 0) {
+    return jsonResponse({ error: 'لا توجد شركات في المحفظة لفحص إعلانات توزيعاتها.' }, 400);
+  }
+
+  const sanitized: Array<{
+    symbol: string;
+    name: string;
+    market: 'TADAWUL' | 'US';
+    currency: 'SAR' | 'USD';
+  }> = symbolsInput
+    .slice(0, 15)
+    .map((item: Record<string, unknown>) => ({
+      symbol: String(item.symbol ?? '').trim().toUpperCase().replace(/\.SR$/i, ''),
+      name: String(item.name ?? '').trim(),
+      market: item.market === 'US' ? ('US' as const) : ('TADAWUL' as const),
+      currency: item.currency === 'USD' ? ('USD' as const) : ('SAR' as const),
+    }))
+    .filter((s) => s.symbol.length > 0 && s.symbol !== PORTFOLIO_DIVIDEND_SYMBOL);
+
+  if (sanitized.length === 0) {
+    return jsonResponse({ announcements: [], sources: [], fetchedAt: new Date().toISOString() });
+  }
+
+  if (!env?.GEMINI_API_KEY) {
+    return jsonResponse({
+      announcements: [],
+      sources: [],
+      fetchedAt: new Date().toISOString(),
+    });
+  }
+
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const stockList = sanitized.map((s) => `- ${s.symbol} | ${s.name} (${s.market}, ${s.currency})`).join('\n');
+  const prompt = `Today's date is ${todayIso}.
+Search official Saudi Exchange Tadawul (saudiexchange.sa), Argaam (argaam.com), and official company IR announcements for VERIFIED announced cash dividend distributions (توزيع أرباح نقدية معلن) for ONLY these companies:
+
+${stockList}
+
+Rules:
+- Only include verified official announcements where a specific cash dividendPerShare number AND eligibilityDate (تاريخ الاستحقاق / record or eligibility date in YYYY-MM-DD format) were officially announced recently or upcoming (within the last 30 days or future).
+- Never invent or estimate dividend amounts or dates. If no official cash dividend announcement is found for a company, omit it.
+- Return ONLY a \`\`\`json block:
+{
+  "announcements": [
+    {
+      "symbol": "2222",
+      "companyName": "أرامكو السعودية",
+      "dividendPerShare": 0.48,
+      "currency": "SAR",
+      "eligibilityDate": "2026-12-15",
+      "paymentDate": "2026-12-28",
+      "note": "توزيع أرباح نقدية عن الربع الثالث",
+      "sourceName": "تداول السعودية / أرقام"
+    }
+  ]
+}`;
+
+  type ParsedDividendPayload = {
+    announcements?: Array<{
+      symbol?: string;
+      companyName?: string;
+      dividendPerShare?: number | string;
+      currency?: string;
+      eligibilityDate?: string;
+      paymentDate?: string;
+      note?: string;
+      sourceName?: string;
+    }>;
+  };
+
+  let sources: Array<{ title: string; uri: string }> = [];
+  let parsed: ParsedDividendPayload | null = null;
+  const ai = getGeminiClient(env);
+
+  for (const modelName of ['gemini-2.5-flash', 'gemini-3.1-flash-lite', 'gemini-4-hydrogen']) {
+    try {
+      const response = await ai.models.generateContent({
+        model: modelName,
+        contents: prompt,
+        config: {
+          tools: [{ googleSearch: {} }],
+        },
+      });
+      sources = extractGroundedSources(response);
+      parsed = extractJsonFromText<ParsedDividendPayload>(response.text);
+      if (parsed && Array.isArray(parsed.announcements)) {
+        break;
+      }
+    } catch {
+      // Try next fallback model
+    }
+  }
+
+  const allowedSymbols = new Map(sanitized.map((s) => [s.symbol, s]));
+  const announcements = (parsed?.announcements ?? [])
+    .map((item) => {
+      const cleanSym = String(item.symbol ?? '').trim().toUpperCase().replace(/\.SR$/i, '');
+      const matched = allowedSymbols.get(cleanSym);
+      const perShare = Number(item.dividendPerShare);
+      const elig = String(item.eligibilityDate ?? '').trim().slice(0, 10);
+      if (!matched || !Number.isFinite(perShare) || perShare <= 0 || !/^\d{4}-\d{2}-\d{2}$/.test(elig)) {
+        return null;
+      }
+      const pay = String(item.paymentDate ?? '').trim().slice(0, 10);
+      return {
+        symbol: matched.symbol,
+        companyName: matched.name || String(item.companyName ?? matched.symbol),
+        dividendPerShare: Math.round(perShare * 10000) / 10000,
+        currency: matched.currency,
+        eligibilityDate: elig,
+        paymentDate: /^\d{4}-\d{2}-\d{2}$/.test(pay) ? pay : undefined,
+        note: typeof item.note === 'string' && item.note.trim() ? item.note.trim().slice(0, 200) : undefined,
+        sourceName: typeof item.sourceName === 'string' ? item.sourceName.trim().slice(0, 80) : 'تداول السعودية',
+      };
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null);
+
+  return jsonResponse({
+    announcements,
+    sources,
+    fetchedAt: new Date().toISOString(),
+  });
+}
+
 export async function onRequestPost(context: CloudflarePagesContext): Promise<Response> {
   try {
     let body: Record<string, unknown>;
@@ -1741,6 +1870,8 @@ export async function onRequestPost(context: CloudflarePagesContext): Promise<Re
         return await handleZakatResearch(body, context.env);
       case 'events':
         return await handleEvents(body, context.env);
+      case 'dividend_announcements':
+        return await handleDividendAnnouncements(body, context.env);
       case 'tasi':
         return await handleTasi();
       case 'statement':

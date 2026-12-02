@@ -24,6 +24,7 @@ import {
 import {
   DEFAULT_ZAKAT_SETTINGS,
   type ActiveTab,
+  type DividendAnnouncement,
   type GroundedSource,
   type PortfolioTransaction,
   type StockAsset,
@@ -37,6 +38,11 @@ import {
   type PortfolioState,
 } from './data/seedPortfolio';
 import { calculatePortfolioSummary, canonicalSymbolKey } from './utils/portfolioMath';
+import {
+  getLocalTodayIso,
+  PROFIT_WITHDRAWAL_SYMBOL,
+  reconcileDueDividendAnnouncements,
+} from './utils/dividendAnnouncements';
 import { refreshLivePrices, researchPortfolioZakat } from './services/api';
 import { auth, googleProvider } from './firebase';
 import {
@@ -53,6 +59,7 @@ import { ZakatView } from './components/ZakatView';
 import { LedgerView } from './components/LedgerView';
 import { AdvisorView } from './components/AdvisorView';
 import { TransactionModal } from './components/TransactionModal';
+import { ProfitActionsModal, type ProfitModalMode } from './components/ProfitActionsModal';
 import { StatementImportModal } from './components/StatementImportModal';
 import { InvestorReportModal } from './components/InvestorReportModal';
 import { AccountSyncControl, type CloudSyncState } from './components/AccountSyncControl';
@@ -80,6 +87,7 @@ const STORAGE_KEY = 'namaa_investment_portfolio_v1';
 const ZAKAT_SETTINGS_KEY = 'namaa_zakat_settings_v1';
 const MONTHLY_GOAL_KEY = 'namaa_monthly_goal_v1';
 const WATCHLIST_KEY = 'namaa_watchlist_v1';
+const DIVIDEND_ANNOUNCEMENTS_KEY = 'namaa_dividend_announcements_v1';
 const CLOUD_SYNC_META_KEY = 'namaa_cloud_sync_meta_v1';
 const SIDEBAR_OPEN_KEY = 'namaa_sidebar_open_v1';
 
@@ -203,6 +211,17 @@ function loadInitialWatchlist(): WatchlistItem[] {
   }
 }
 
+function loadInitialDividendAnnouncements(): DividendAnnouncement[] {
+  try {
+    const raw = window.localStorage.getItem(DIVIDEND_ANNOUNCEMENTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as DividendAnnouncement[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 const NAV_ITEMS: Array<{
   id: ActiveTab;
   label: string;
@@ -221,6 +240,10 @@ export default function App() {
   const [zakatSettings, setZakatSettings] = useState<ZakatSettings>(loadInitialZakatSettings);
   const [monthlyDividendGoalSar, setMonthlyDividendGoalSar] = useState<number>(loadInitialMonthlyGoal);
   const [watchlist, setWatchlist] = useState<WatchlistItem[]>(loadInitialWatchlist);
+  const [dividendAnnouncements, setDividendAnnouncements] = useState<DividendAnnouncement[]>(
+    loadInitialDividendAnnouncements
+  );
+  const [todayIso, setTodayIso] = useState<string>(() => getLocalTodayIso());
   const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
 
   // Live market quotes state
@@ -264,6 +287,11 @@ export default function App() {
     preferProfits?: boolean;
     prefillWatchlistItem?: WatchlistItem | null;
   }>({ open: false, type: 'buy' });
+  const [profitModalState, setProfitModalState] = useState<{
+    open: boolean;
+    mode: ProfitModalMode;
+    symbol?: string;
+  }>({ open: false, mode: 'announce' });
   const [isStatementModalOpen, setIsStatementModalOpen] = useState(false);
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
   const [isDeleteDataModalOpen, setIsDeleteDataModalOpen] = useState(false);
@@ -274,12 +302,14 @@ export default function App() {
     zakatSettings,
     monthlyDividendGoalSar,
     watchlist,
+    dividendAnnouncements,
   });
   latestStateRef.current = {
     portfolio,
     zakatSettings,
     monthlyDividendGoalSar,
     watchlist,
+    dividendAnnouncements,
   };
 
   // Persist to localStorage automatically
@@ -317,11 +347,36 @@ export default function App() {
 
   useEffect(() => {
     try {
+      window.localStorage.setItem(
+        DIVIDEND_ANNOUNCEMENTS_KEY,
+        JSON.stringify(dividendAnnouncements)
+      );
+    } catch {
+      // Ignore quota errors cleanly
+    }
+  }, [dividendAnnouncements]);
+
+  useEffect(() => {
+    try {
       window.localStorage.setItem(SIDEBAR_OPEN_KEY, String(isSidebarOpen));
     } catch {
       // Ignore quota errors cleanly
     }
   }, [isSidebarOpen]);
+
+  // Keep `todayIso` fresh across midnight or tab resume so announced dividends credit automatically on eligibility day
+  useEffect(() => {
+    const syncDate = () => {
+      const next = getLocalTodayIso();
+      setTodayIso((prev) => (prev === next ? prev : next));
+    };
+    const intervalId = window.setInterval(syncDate, 60_000);
+    document.addEventListener('visibilitychange', syncDate);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', syncDate);
+    };
+  }, []);
 
   const markUserMutation = useCallback(() => {
     localMutationSeqRef.current += 1;
@@ -348,6 +403,10 @@ export default function App() {
     setMonthlyDividendGoalSar(nextGoal);
     const nextWatchlist = Array.isArray(cloudData.watchlist) ? cloudData.watchlist : [];
     setWatchlist(nextWatchlist);
+    const nextAnnouncements = Array.isArray(cloudData.dividendAnnouncements)
+      ? cloudData.dividendAnnouncements
+      : [];
+    setDividendAnnouncements(nextAnnouncements);
 
     if (cloudData.portfolio.assets.length === 0) {
       setPriceSources([]);
@@ -359,6 +418,7 @@ export default function App() {
       window.localStorage.setItem(ZAKAT_SETTINGS_KEY, JSON.stringify(cloudData.zakatSettings));
       window.localStorage.setItem(MONTHLY_GOAL_KEY, String(nextGoal));
       window.localStorage.setItem(WATCHLIST_KEY, JSON.stringify(nextWatchlist));
+      window.localStorage.setItem(DIVIDEND_ANNOUNCEMENTS_KEY, JSON.stringify(nextAnnouncements));
     } catch {
       // Ignore storage errors
     }
@@ -376,12 +436,14 @@ export default function App() {
     setWatchlist(emptySnapshot.watchlist);
     setZakatSettings(emptySnapshot.zakatSettings);
     setMonthlyDividendGoalSar(emptySnapshot.monthlyDividendGoalSar);
+    setDividendAnnouncements([]);
     setPriceSources([]);
     setZakatSources([]);
 
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(emptySnapshot.portfolio));
       window.localStorage.setItem(WATCHLIST_KEY, JSON.stringify(emptySnapshot.watchlist));
+      window.localStorage.setItem(DIVIDEND_ANNOUNCEMENTS_KEY, JSON.stringify([]));
       window.localStorage.removeItem(ZAKAT_SETTINGS_KEY);
       window.localStorage.removeItem(MONTHLY_GOAL_KEY);
     } catch {
@@ -483,6 +545,7 @@ export default function App() {
               zakatSettings: snapshot.zakatSettings,
               monthlyDividendGoalSar: snapshot.monthlyDividendGoalSar,
               watchlist: snapshot.watchlist,
+              dividendAnnouncements: snapshot.dividendAnnouncements,
             });
             const hasNewerLocalEdit = localMutationSeqRef.current !== seqBeingPushed;
             writeStoredSyncMeta({
@@ -600,6 +663,7 @@ export default function App() {
           zakatSettings: snapshot.zakatSettings,
           monthlyDividendGoalSar: snapshot.monthlyDividendGoalSar,
           watchlist: snapshot.watchlist,
+          dividendAnnouncements: snapshot.dividendAnnouncements,
         });
         lastCommittedMs = committedMs ?? Date.now();
         lastFlushedMutationSeqRef.current = seqBeingSaved;
@@ -726,6 +790,32 @@ export default function App() {
     if (!user) return;
     await reconcileWithCloud(user, 'manual_sync');
   };
+
+  // Automatically credit any announced dividend whose eligibility date (يوم الاستحقاق) is today or earlier
+  useEffect(() => {
+    if (dividendAnnouncements.length === 0) return;
+    const result = reconcileDueDividendAnnouncements({
+      announcements: dividendAnnouncements,
+      transactions: portfolio.transactions,
+      assets: portfolio.assets,
+      todayIso,
+    });
+    if (!result.changed) return;
+
+    setDividendAnnouncements(result.remainingAnnouncements);
+    if (result.addedTransactions.length > 0) {
+      setPortfolio((prev) => {
+        const existingIds = new Set(prev.transactions.map((tx) => tx.id));
+        const uniqueAdded = result.addedTransactions.filter((tx) => !existingIds.has(tx.id));
+        if (uniqueAdded.length === 0) return prev;
+        return {
+          ...prev,
+          transactions: [...prev.transactions, ...uniqueAdded],
+        };
+      });
+    }
+    markUserMutation();
+  }, [dividendAnnouncements, portfolio.transactions, portfolio.assets, todayIso, markUserMutation]);
 
   const summary = useMemo(
     () => calculatePortfolioSummary(portfolio.assets, portfolio.transactions),
@@ -960,6 +1050,74 @@ export default function App() {
 
   const handleDeleteStock = (symbol: string) => {
     setPortfolio((prev) => removeStockFromPortfolio(prev, symbol));
+    const targetKey = canonicalSymbolKey(symbol);
+    setDividendAnnouncements((prev) =>
+      prev.filter((ann) => canonicalSymbolKey(ann.symbol) !== targetKey)
+    );
+    markUserMutation();
+  };
+
+  const handleAddDividendAnnouncement = (
+    payload: Omit<DividendAnnouncement, 'id' | 'createdAt'>
+  ) => {
+    const cleanSym = canonicalSymbolKey(payload.symbol);
+    const safeDate = payload.eligibilityDate.replace(/[^0-9]/g, '').slice(0, 8);
+    const newAnn: DividendAnnouncement = {
+      ...payload,
+      id: `ann_${cleanSym}_${safeDate}_${Math.random().toString(36).slice(2, 6)}`,
+      createdAt: new Date().toISOString(),
+    };
+
+    const currentToday = getLocalTodayIso();
+    const reconciled = reconcileDueDividendAnnouncements({
+      announcements: [newAnn],
+      transactions: portfolio.transactions,
+      assets: portfolio.assets,
+      todayIso: currentToday,
+    });
+
+    if (reconciled.addedTransactions.length > 0) {
+      setPortfolio((prev) => {
+        const existingIds = new Set(prev.transactions.map((tx) => tx.id));
+        const uniqueAdded = reconciled.addedTransactions.filter((tx) => !existingIds.has(tx.id));
+        if (uniqueAdded.length === 0) return prev;
+        return {
+          ...prev,
+          transactions: [...prev.transactions, ...uniqueAdded],
+        };
+      });
+    } else if (reconciled.remainingAnnouncements.length > 0) {
+      setDividendAnnouncements((prev) =>
+        [...prev, ...reconciled.remainingAnnouncements].sort((a, b) =>
+          a.eligibilityDate.localeCompare(b.eligibilityDate)
+        )
+      );
+    }
+    markUserMutation();
+  };
+
+  const handleDeleteDividendAnnouncement = (id: string) => {
+    setDividendAnnouncements((prev) => prev.filter((ann) => ann.id !== id));
+    markUserMutation();
+  };
+
+  const handleWithdrawProfits = (payload: { amountSar: number; date: string; note: string }) => {
+    const amount = Math.max(0, payload.amountSar);
+    if (amount <= 0) return;
+    const withdrawalTx: PortfolioTransaction = {
+      id: `tx-withdraw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      date: payload.date,
+      type: 'withdrawal',
+      symbol: PROFIT_WITHDRAWAL_SYMBOL,
+      totalAmountSar: Math.round(amount * 100) / 100,
+      fundingSource: 'profits',
+      profitFundedAmountSar: Math.round(amount * 100) / 100,
+      note: payload.note || 'سحب أرباح نقدية من المحفظة',
+    };
+    setPortfolio((prev) => ({
+      ...prev,
+      transactions: [...prev.transactions, withdrawalTx],
+    }));
     markUserMutation();
   };
 
@@ -1027,10 +1185,17 @@ export default function App() {
       setWatchlist(nextSnapshot.watchlist);
       setZakatSettings(nextSnapshot.zakatSettings);
       setMonthlyDividendGoalSar(nextSnapshot.monthlyDividendGoalSar);
+      const nextAnnouncements = scope === 'portfolio' || scope === 'all' ? [] : dividendAnnouncements;
+      if (scope === 'portfolio' || scope === 'all') {
+        setDividendAnnouncements([]);
+      }
 
       try {
         window.localStorage.setItem(STORAGE_KEY, JSON.stringify(nextSnapshot.portfolio));
         window.localStorage.setItem(WATCHLIST_KEY, JSON.stringify(nextSnapshot.watchlist));
+        if (scope === 'portfolio' || scope === 'all') {
+          window.localStorage.setItem(DIVIDEND_ANNOUNCEMENTS_KEY, JSON.stringify([]));
+        }
         if (scope === 'all') {
           window.localStorage.removeItem(ZAKAT_SETTINGS_KEY);
           window.localStorage.removeItem(MONTHLY_GOAL_KEY);
@@ -1053,6 +1218,7 @@ export default function App() {
                   zakatSettings: nextSnapshot.zakatSettings,
                   monthlyDividendGoalSar: nextSnapshot.monthlyDividendGoalSar,
                   watchlist: nextSnapshot.watchlist,
+                  dividendAnnouncements: nextAnnouncements,
                 });
           lastFlushedMutationSeqRef.current = seqAtDelete;
           writeStoredSyncMeta({
@@ -1322,12 +1488,19 @@ export default function App() {
             {activeTab === 'overview' && (
               <OverviewView
                 summary={summary}
+                assets={portfolio.assets}
+                transactions={portfolio.transactions}
+                pendingAnnouncements={dividendAnnouncements}
                 isRefreshingPrices={isRefreshingPrices}
                 lastSyncedAt={lastSyncedAt}
                 priceSources={priceSources}
                 syncError={syncError}
                 onRefreshPrices={() => void handleRefreshPrices()}
                 onOpenModal={handleOpenModal}
+                onOpenProfitModal={({ mode, symbol }) =>
+                  setProfitModalState({ open: true, mode, symbol })
+                }
+                onDeleteAnnouncement={handleDeleteDividendAnnouncement}
                 onLoadExample10050={handleLoadExample10050}
                 onOpenAdvisor={() => setActiveTab('advisor')}
                 onOpenStatementImport={() => setIsStatementModalOpen(true)}
@@ -1428,6 +1601,22 @@ export default function App() {
         holdingSharesBySymbol={holdingSharesBySymbol}
         onClose={() => setModalState((prev) => ({ ...prev, open: false, prefillWatchlistItem: null }))}
         onSubmit={handleAddTransaction}
+      />
+
+      {/* Announced Dividends & Profit Withdrawal Modal */}
+      <ProfitActionsModal
+        isOpen={profitModalState.open}
+        initialMode={profitModalState.mode}
+        initialSymbol={profitModalState.symbol}
+        holdings={summary.holdings}
+        assets={portfolio.assets}
+        transactions={portfolio.transactions}
+        availableProfitPoolSar={summary.availableProfitPoolSar}
+        pendingAnnouncements={dividendAnnouncements}
+        onClose={() => setProfitModalState((prev) => ({ ...prev, open: false }))}
+        onAddAnnouncement={handleAddDividendAnnouncement}
+        onDeleteAnnouncement={handleDeleteDividendAnnouncement}
+        onWithdrawProfits={handleWithdrawProfits}
       />
 
       {/* AI Brokerage Statement Importer & Chronological Profit/Capital Classifier */}

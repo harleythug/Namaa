@@ -6,7 +6,8 @@ import type {
   StockAsset,
   TransactionType,
 } from '../types/portfolio';
-import { formatShares } from '../utils/portfolioMath';
+import { canonicalSymbolKey, formatShares } from '../utils/portfolioMath';
+import { PROFIT_WITHDRAWAL_SYMBOL } from '../utils/dividendAnnouncements';
 import { Money } from './Formatters';
 
 interface LedgerViewProps {
@@ -19,7 +20,7 @@ interface LedgerViewProps {
   onOpenDeleteData: () => void;
 }
 
-type LedgerFilter = 'all' | 'free_buy' | 'capital_buy' | 'dividend' | 'corporate' | 'sell';
+type LedgerFilter = 'all' | 'free_buy' | 'capital_buy' | 'dividend' | 'withdrawal' | 'corporate' | 'sell';
 
 export function LedgerView({
   transactions,
@@ -34,7 +35,10 @@ export function LedgerView({
 
   const assetBySymbol = useMemo(() => {
     const map = new Map<string, StockAsset>();
-    for (const a of assets) map.set(a.symbol.toUpperCase(), a);
+    for (const a of assets) {
+      map.set(a.symbol.toUpperCase(), a);
+      map.set(canonicalSymbolKey(a.symbol), a);
+    }
     return map;
   }, [assets]);
 
@@ -44,6 +48,7 @@ export function LedgerView({
       .filter((tx) => {
         if (filter === 'all') return true;
         if (filter === 'dividend') return tx.type === 'dividend';
+        if (filter === 'withdrawal') return tx.type === 'withdrawal';
         if (filter === 'sell') return tx.type === 'sell';
         if (filter === 'corporate') return tx.type === 'bonus' || tx.type === 'split';
         if (filter === 'free_buy') {
@@ -60,6 +65,9 @@ export function LedgerView({
   }, [transactions, filter]);
 
   const describeType = (tx: PortfolioTransaction): { label: string; accent: string } => {
+    if (tx.type === 'withdrawal') {
+      return { label: 'سحب أرباح نقدية', accent: 'text-amber-800' };
+    }
     if (tx.type === 'dividend') {
       return { label: 'أرباح وتوزيعات نقدية', accent: 'text-emerald-800' };
     }
@@ -138,6 +146,7 @@ export function LedgerView({
                   { id: 'free_buy', label: 'أسهم مجانية' },
                   { id: 'capital_buy', label: 'من مالي' },
                   { id: 'dividend', label: 'توزيعات' },
+                  { id: 'withdrawal', label: 'سحب أرباح' },
                   { id: 'corporate', label: 'منح وتجزئة' },
                   { id: 'sell', label: 'بيع' },
                 ] as const
@@ -190,7 +199,9 @@ export function LedgerView({
         ) : (
           <div className="divide-y divide-stone-100">
             {sortedAndFiltered.map((tx) => {
-              const asset = assetBySymbol.get(tx.symbol.toUpperCase());
+              const asset =
+                assetBySymbol.get(tx.symbol.toUpperCase()) ??
+                assetBySymbol.get(canonicalSymbolKey(tx.symbol));
               const meta = describeType(tx);
               const capitalHit =
                 tx.type === 'buy'
@@ -207,10 +218,12 @@ export function LedgerView({
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm">
                       <span className="font-bold text-slate-950">
-                        {asset?.name ??
-                          (tx.symbol === 'PORTFOLIO-DIV'
-                            ? 'توزيعات أرباح المحفظة'
-                            : tx.symbol)}
+                        {tx.type === 'withdrawal' || tx.symbol === PROFIT_WITHDRAWAL_SYMBOL
+                          ? 'سحب من رصيد الأرباح'
+                          : asset?.name ??
+                            (tx.symbol === 'PORTFOLIO-DIV'
+                              ? 'توزيعات أرباح المحفظة'
+                              : tx.symbol)}
                       </span>
                       <span aria-hidden="true" className="text-slate-300">
                         ·
@@ -219,7 +232,7 @@ export function LedgerView({
                     </div>
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
                       <span className="font-mono num-ltr">{tx.date}</span>
-                      {tx.symbol !== 'PORTFOLIO-DIV' && (
+                      {tx.symbol !== 'PORTFOLIO-DIV' && tx.symbol !== PROFIT_WITHDRAWAL_SYMBOL && (
                         <>
                           <span aria-hidden="true">·</span>
                           <span className="font-mono num-ltr">{tx.symbol}</span>
@@ -255,6 +268,8 @@ export function LedgerView({
                           <span className="font-mono num-ltr text-slate-900">
                             ×{tx.splitFactor ?? 1} تجزئة
                           </span>
+                        ) : tx.type === 'withdrawal' ? (
+                          <Money value={-Math.abs(tx.totalAmountSar)} className="text-amber-800" />
                         ) : (
                           <Money
                             value={tx.totalAmountSar}

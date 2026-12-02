@@ -21,17 +21,24 @@ import { handleFirestoreError, OperationType } from '../utils/firestoreError';
 import type { PortfolioState } from '../data/seedPortfolio';
 import {
   DEFAULT_ZAKAT_SETTINGS,
+  type DividendAnnouncement,
   type PortfolioTransaction,
   type StockAsset,
   type WatchlistItem,
   type ZakatSettings,
 } from '../types/portfolio';
+import {
+  decodeAnnouncementFromTxDoc,
+  encodeAnnouncementAsTxRecord,
+  PROFIT_WITHDRAWAL_SYMBOL,
+} from '../utils/dividendAnnouncements';
 
 export interface CloudPortfolioPayload {
   portfolio: PortfolioState;
   zakatSettings: ZakatSettings;
   monthlyDividendGoalSar: number;
   watchlist: WatchlistItem[];
+  dividendAnnouncements?: DividendAnnouncement[];
   updatedAtMs?: number | null;
 }
 
@@ -154,14 +161,21 @@ function buildTransactionPayload(
   tx: PortfolioTransaction,
   includeCreatedAt: boolean
 ): Record<string, unknown> {
+  const isWithdrawal = tx.type === 'withdrawal';
   const allowedTypes = new Set(['buy', 'dividend', 'sell', 'bonus', 'split']);
+  const wireType = isWithdrawal ? 'dividend' : allowedTypes.has(tx.type) ? tx.type : 'buy';
+  const wireSymbol = isWithdrawal
+    ? PROFIT_WITHDRAWAL_SYMBOL
+    : tx.symbol.trim().toUpperCase().slice(0, 32);
+  const safeTotal =
+    Number.isFinite(tx.totalAmountSar) && tx.totalAmountSar >= 0 ? tx.totalAmountSar : 0;
+
   const payload: Record<string, unknown> = {
     ownerId: uid,
     date: (tx.date || new Date().toISOString().slice(0, 10)).slice(0, 20),
-    type: allowedTypes.has(tx.type) ? tx.type : 'buy',
-    symbol: tx.symbol.trim().toUpperCase().slice(0, 32),
-    totalAmountSar:
-      Number.isFinite(tx.totalAmountSar) && tx.totalAmountSar >= 0 ? tx.totalAmountSar : 0,
+    type: wireType,
+    symbol: wireSymbol,
+    totalAmountSar: safeTotal,
     updatedAt: serverTimestamp(),
   };
 
@@ -177,14 +191,19 @@ function buildTransactionPayload(
   if (typeof tx.splitFactor === 'number' && Number.isFinite(tx.splitFactor) && tx.splitFactor > 0) {
     payload.splitFactor = Math.min(1000, tx.splitFactor);
   }
-  if (tx.fundingSource === 'capital' || tx.fundingSource === 'profits' || tx.fundingSource === 'mixed') {
-    payload.fundingSource = tx.fundingSource;
-  }
-  if (typeof tx.profitFundedAmountSar === 'number' && Number.isFinite(tx.profitFundedAmountSar) && tx.profitFundedAmountSar >= 0) {
-    payload.profitFundedAmountSar = tx.profitFundedAmountSar;
-  }
-  if (typeof tx.capitalFundedAmountSar === 'number' && Number.isFinite(tx.capitalFundedAmountSar) && tx.capitalFundedAmountSar >= 0) {
-    payload.capitalFundedAmountSar = tx.capitalFundedAmountSar;
+  if (isWithdrawal) {
+    payload.fundingSource = 'profits';
+    payload.profitFundedAmountSar = safeTotal;
+  } else {
+    if (tx.fundingSource === 'capital' || tx.fundingSource === 'profits' || tx.fundingSource === 'mixed') {
+      payload.fundingSource = tx.fundingSource;
+    }
+    if (typeof tx.profitFundedAmountSar === 'number' && Number.isFinite(tx.profitFundedAmountSar) && tx.profitFundedAmountSar >= 0) {
+      payload.profitFundedAmountSar = tx.profitFundedAmountSar;
+    }
+    if (typeof tx.capitalFundedAmountSar === 'number' && Number.isFinite(tx.capitalFundedAmountSar) && tx.capitalFundedAmountSar >= 0) {
+      payload.capitalFundedAmountSar = tx.capitalFundedAmountSar;
+    }
   }
   if (tx.note) {
     payload.note = tx.note.slice(0, 400);
@@ -336,38 +355,51 @@ export async function loadCloudPortfolio(
     };
   });
 
-  const allowedTxTypes = new Set(['buy', 'dividend', 'sell', 'bonus', 'split']);
-  const transactions: PortfolioTransaction[] = txSnap.docs
-    .map((d) => {
-      const data = d.data();
-      const rawType = String(data.type ?? 'buy');
-      return {
-        id: d.id,
-        date: String(data.date ?? ''),
-        type: (allowedTxTypes.has(rawType) ? rawType : 'buy') as PortfolioTransaction['type'],
-        symbol: String(data.symbol ?? ''),
-        shares: typeof data.shares === 'number' ? data.shares : undefined,
-        pricePerShare: typeof data.pricePerShare === 'number' ? data.pricePerShare : undefined,
-        splitFactor: typeof data.splitFactor === 'number' ? data.splitFactor : undefined,
-        totalAmountSar: Number(data.totalAmountSar ?? 0),
-        fundingSource:
-          data.fundingSource === 'capital' ||
-          data.fundingSource === 'profits' ||
-          data.fundingSource === 'mixed'
-            ? (data.fundingSource as 'capital' | 'profits' | 'mixed')
-            : undefined,
-        profitFundedAmountSar:
-          typeof data.profitFundedAmountSar === 'number'
-            ? data.profitFundedAmountSar
-            : undefined,
-        capitalFundedAmountSar:
-          typeof data.capitalFundedAmountSar === 'number'
-            ? data.capitalFundedAmountSar
-            : undefined,
-        note: typeof data.note === 'string' ? data.note : undefined,
-      };
-    })
-    .sort((a, b) => a.date.localeCompare(b.date));
+  const allowedTxTypes = new Set(['buy', 'dividend', 'sell', 'bonus', 'split', 'withdrawal']);
+  const transactions: PortfolioTransaction[] = [];
+  const dividendAnnouncements: DividendAnnouncement[] = [];
+
+  for (const d of txSnap.docs) {
+    const data = d.data() as Record<string, unknown>;
+    const decodedAnnouncement = decodeAnnouncementFromTxDoc(d.id, data);
+    if (decodedAnnouncement) {
+      dividendAnnouncements.push(decodedAnnouncement);
+      continue;
+    }
+
+    const rawSymbol = String(data.symbol ?? '');
+    const isWithdrawalDoc = rawSymbol.toUpperCase() === PROFIT_WITHDRAWAL_SYMBOL;
+    const rawType = isWithdrawalDoc ? 'withdrawal' : String(data.type ?? 'buy');
+
+    transactions.push({
+      id: d.id,
+      date: String(data.date ?? ''),
+      type: (allowedTxTypes.has(rawType) ? rawType : 'buy') as PortfolioTransaction['type'],
+      symbol: rawSymbol,
+      shares: typeof data.shares === 'number' ? data.shares : undefined,
+      pricePerShare: typeof data.pricePerShare === 'number' ? data.pricePerShare : undefined,
+      splitFactor: typeof data.splitFactor === 'number' ? data.splitFactor : undefined,
+      totalAmountSar: Number(data.totalAmountSar ?? 0),
+      fundingSource:
+        data.fundingSource === 'capital' ||
+        data.fundingSource === 'profits' ||
+        data.fundingSource === 'mixed'
+          ? (data.fundingSource as 'capital' | 'profits' | 'mixed')
+          : undefined,
+      profitFundedAmountSar:
+        typeof data.profitFundedAmountSar === 'number'
+          ? data.profitFundedAmountSar
+          : undefined,
+      capitalFundedAmountSar:
+        typeof data.capitalFundedAmountSar === 'number'
+          ? data.capitalFundedAmountSar
+          : undefined,
+      note: typeof data.note === 'string' ? data.note : undefined,
+    });
+  }
+
+  transactions.sort((a, b) => a.date.localeCompare(b.date));
+  dividendAnnouncements.sort((a, b) => a.eligibilityDate.localeCompare(b.eligibilityDate));
 
   const watchlist: WatchlistItem[] = watchlistSnap.docs.map((d) => {
     const data = d.data();
@@ -398,6 +430,7 @@ export async function loadCloudPortfolio(
     zakatSettings,
     monthlyDividendGoalSar,
     watchlist,
+    dividendAnnouncements,
     updatedAtMs,
   };
 }
@@ -487,7 +520,12 @@ export async function saveCloudPortfolio(
     }
   }
 
-  for (const tx of payload.portfolio.transactions) {
+  const announcementTxRecords = (payload.dividendAnnouncements ?? []).map((ann) =>
+    encodeAnnouncementAsTxRecord(ann, payload.portfolio.transactions, payload.portfolio.assets)
+  );
+  const allTxRecords = [...payload.portfolio.transactions, ...announcementTxRecords];
+
+  for (const tx of allTxRecords) {
     const docId = toSafeFirestoreId(tx.id);
     nextTxIds.add(docId);
     const ref = doc(db, 'users', uid, 'transactions', docId);
@@ -576,6 +614,7 @@ export async function deleteCloudPortfolio(uid: string): Promise<number | null> 
     zakatSettings: { ...DEFAULT_ZAKAT_SETTINGS },
     monthlyDividendGoalSar: 3000,
     watchlist: [],
+    dividendAnnouncements: [],
   });
 }
 

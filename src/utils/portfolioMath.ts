@@ -208,8 +208,15 @@ export function calculatePortfolioSummary(
   let totalDividendsReceivedSar = 0;
   let totalRealizedGainsSar = 0;
   let totalProfitsReinvestedSar = 0;
+  let totalProfitsWithdrawnSar = 0;
 
   for (const tx of orderedTx) {
+    if (tx.type === 'withdrawal') {
+      const amount = Math.max(0, tx.totalAmountSar);
+      totalProfitsWithdrawnSar = round2(totalProfitsWithdrawnSar + amount);
+      continue;
+    }
+
     const key = canonicalSymbolKey(tx.symbol);
     const acc = getAcc(key);
 
@@ -386,11 +393,13 @@ export function calculatePortfolioSummary(
 
   const totalProfitPoolInflow = round2(totalDividendsReceivedSar + totalRealizedGainsSar);
   const availableProfitPoolSar = round2(
-    Math.max(0, totalProfitPoolInflow - totalProfitsReinvestedSar)
+    Math.max(0, totalProfitPoolInflow - totalProfitsReinvestedSar - totalProfitsWithdrawnSar)
   );
 
   const netWealthValueSar = round2(totalMarketValueSar + availableProfitPoolSar);
-  const netGainSar = round2(netWealthValueSar - totalOutOfPocketCostSar);
+  const netGainSar = round2(
+    totalMarketValueSar + availableProfitPoolSar + totalProfitsWithdrawnSar - totalOutOfPocketCostSar
+  );
   const netGainPercent =
     totalOutOfPocketCostSar > 0
       ? round2((netGainSar / totalOutOfPocketCostSar) * 100)
@@ -412,6 +421,7 @@ export function calculatePortfolioSummary(
     totalDividendsReceivedSar,
     totalRealizedGainsSar,
     totalProfitsReinvestedSar,
+    totalProfitsWithdrawnSar,
     availableProfitPoolSar,
     netWealthValueSar,
     netGainSar,

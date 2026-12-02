@@ -1,7 +1,7 @@
 export type MarketType = 'TADAWUL' | 'US';
 export type CurrencyCode = 'SAR' | 'USD';
 export type FundingSource = 'capital' | 'profits' | 'mixed';
-export type TransactionType = 'buy' | 'dividend' | 'sell' | 'bonus' | 'split';
+export type TransactionType = 'buy' | 'dividend' | 'sell' | 'bonus' | 'split' | 'withdrawal';
 
 export type ZakatStatus = 'company_pays' | 'investor_pays' | 'unknown';
 export type ZakatBasis = 'zakatable_pool_25' | 'full_market_value';
@@ -71,6 +71,19 @@ export interface PortfolioTransaction {
   note?: string;
 }
 
+export interface DividendAnnouncement {
+  id: string;
+  symbol: string;
+  dividendPerShare: number;
+  currency: CurrencyCode;
+  /** Eligibility date (يوم الاستحقاق, YYYY-MM-DD) when the dividend is automatically credited. */
+  eligibilityDate: string;
+  /** Optional payout date (تاريخ الصرف, YYYY-MM-DD). */
+  paymentDate?: string;
+  note?: string;
+  createdAt: string;
+}
+
 export interface GroundedSource {
   title: string;
   uri: string;
@@ -107,6 +120,7 @@ export interface PortfolioSummary {
   totalDividendsReceivedSar: number;
   totalRealizedGainsSar: number;
   totalProfitsReinvestedSar: number;
+  totalProfitsWithdrawnSar: number;
   availableProfitPoolSar: number;
   netWealthValueSar: number;
   netGainSar: number;
@@ -204,6 +218,23 @@ export interface CompanyEventItem {
 
 export interface CompanyEventsResponse {
   events: CompanyEventItem[];
+  sources: GroundedSource[];
+  fetchedAt: string;
+}
+
+export interface FetchedDividendAnnouncement {
+  symbol: string;
+  companyName: string;
+  dividendPerShare: number;
+  currency: CurrencyCode;
+  eligibilityDate: string;
+  paymentDate?: string;
+  note?: string;
+  sourceName?: string;
+}
+
+export interface DividendAnnouncementsLookupResponse {
+  announcements: FetchedDividendAnnouncement[];
   sources: GroundedSource[];
   fetchedAt: string;
 }

@@ -1,6 +1,7 @@
 import type {
   AiAnalysisResponse,
   CompanyEventsResponse,
+  DividendAnnouncementsLookupResponse,
   LivePriceRefreshResponse,
   PortfolioSummary,
   StockAsset,
@@ -88,6 +89,23 @@ export async function fetchCompanyEvents(
       })),
     },
     'تعذر جلب إعلانات شركاتك من المصادر الموثوقة حالياً.'
+  );
+}
+
+export async function fetchAnnouncedDividends(
+  assets: StockAsset[]
+): Promise<DividendAnnouncementsLookupResponse> {
+  return postToGeminiProxy<DividendAnnouncementsLookupResponse>(
+    {
+      action: 'dividend_announcements',
+      symbols: assets.map((a) => ({
+        symbol: a.symbol,
+        name: a.name,
+        market: a.market,
+        currency: a.currency,
+      })),
+    },
+    'تعذر فحص إعلانات التوزيعات النقدية من تداول حالياً.'
   );
 }
 

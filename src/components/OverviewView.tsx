@@ -1,5 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
+  ArrowDownLeft,
+  CalendarClock,
   ExternalLink,
   FileSpreadsheet,
   FileText,
@@ -12,16 +14,29 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import type {
+  DividendAnnouncement,
   GroundedSource,
   HoldingPosition,
   PortfolioSummary,
+  PortfolioTransaction,
+  StockAsset,
   TransactionType,
 } from '../types/portfolio';
-import { formatShares, stripTadawulSuffix } from '../utils/portfolioMath';
+import {
+  canonicalSymbolKey,
+  formatShares,
+  round2,
+  stripTadawulSuffix,
+} from '../utils/portfolioMath';
+import { calculateAnnouncementPayoutSar } from '../utils/dividendAnnouncements';
 import { Money, SharesDisplay, SignedPercent } from './Formatters';
+import type { ProfitModalMode } from './ProfitActionsModal';
 
 interface OverviewViewProps {
   summary: PortfolioSummary;
+  assets: StockAsset[];
+  transactions: PortfolioTransaction[];
+  pendingAnnouncements: DividendAnnouncement[];
   isRefreshingPrices: boolean;
   lastSyncedAt: string | null;
   priceSources: GroundedSource[];
@@ -32,6 +47,8 @@ interface OverviewViewProps {
     symbol?: string;
     preferProfits?: boolean;
   }) => void;
+  onOpenProfitModal: (opts: { mode: ProfitModalMode; symbol?: string }) => void;
+  onDeleteAnnouncement: (id: string) => void;
   onLoadExample10050: () => void;
   onOpenAdvisor: () => void;
   onOpenStatementImport: () => void;
@@ -44,12 +61,17 @@ type HoldingFilter = 'all' | 'has_free' | 'capital_only';
 
 export function OverviewView({
   summary,
+  assets,
+  transactions,
+  pendingAnnouncements,
   isRefreshingPrices,
   lastSyncedAt,
   priceSources,
   syncError,
   onRefreshPrices,
   onOpenModal,
+  onOpenProfitModal,
+  onDeleteAnnouncement,
   onLoadExample10050,
   onOpenAdvisor,
   onOpenStatementImport,
@@ -59,6 +81,31 @@ export function OverviewView({
 }: OverviewViewProps) {
   const [filter, setFilter] = useState<HoldingFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
+
+  const announcedBySymbol = useMemo(() => {
+    const map = new Map<
+      string,
+      Array<{ announcement: DividendAnnouncement; payoutSar: number }>
+    >();
+    for (const ann of pendingAnnouncements) {
+      const calc = calculateAnnouncementPayoutSar(ann, transactions, assets);
+      const key = canonicalSymbolKey(ann.symbol);
+      const list = map.get(key) ?? [];
+      list.push({ announcement: ann, payoutSar: calc.payoutSar });
+      map.set(key, list);
+    }
+    return map;
+  }, [pendingAnnouncements, transactions, assets]);
+
+  const totalPendingAnnouncedSar = useMemo(() => {
+    let total = 0;
+    for (const items of announcedBySymbol.values()) {
+      for (const item of items) {
+        total = round2(total + item.payoutSar);
+      }
+    }
+    return total;
+  }, [announcedBySymbol]);
 
   const filteredHoldings = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -179,83 +226,189 @@ export function OverviewView({
         </div>
       </section>
 
-      {/* Primary Focal Anchor: Market Value vs Out-of-Pocket Capital & Free Shares */}
+      {/* Primary Focal Anchor: Market Value alongside Profits Box */}
       <section className="rounded-2xl border border-stone-200 bg-white p-5 sm:p-7">
-        <div className="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
-          <div className="space-y-2">
-            <p className="text-sm font-medium text-slate-500">
-              القيمة السوقية الإجمالية للمحفظة الاستثمارية
-            </p>
-            <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1.5">
-              <h2
-                data-testid="total-market-value"
-                className="text-3xl font-semibold tracking-tight text-slate-950 sm:text-4xl"
-              >
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-stretch">
+          {/* Right Column (RTL): Total Market Value + Primary Actions */}
+          <div className="flex flex-col justify-between gap-4 lg:col-span-7">
+            <div className="space-y-2">
+              <p className="text-sm font-medium text-slate-500">
+                القيمة السوقية الإجمالية للمحفظة الاستثمارية
+              </p>
+              <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1.5">
+                <h2
+                  data-testid="total-market-value"
+                  className="text-3xl font-semibold tracking-tight text-slate-950 sm:text-4xl"
+                >
+                  <Money
+                    value={summary.totalMarketValueSar}
+                    unitClassName="text-base sm:text-lg font-sans font-medium text-slate-500"
+                  />
+                </h2>
+                <div className="inline-flex items-center gap-2 text-sm font-semibold">
+                  <Money
+                    value={summary.netGainSar}
+                    showPlus
+                    className={summary.netGainSar >= 0 ? 'text-emerald-800' : 'text-rose-700'}
+                    unitClassName="text-xs font-sans font-medium opacity-80"
+                  />
+                  <SignedPercent percent={summary.netGainPercent} className="text-sm" />
+                </div>
+              </div>
+              <p className="max-w-2xl text-xs leading-relaxed text-slate-500 sm:text-sm">
+                تملك حالياً{' '}
+                <SharesDisplay
+                  shares={summary.totalSharesCount}
+                  className="font-semibold text-slate-800"
+                  unitClassName="font-sans font-semibold text-slate-800"
+                />{' '}
+                بقيمة سوقية{' '}
                 <Money
                   value={summary.totalMarketValueSar}
-                  unitClassName="text-base sm:text-lg font-sans font-medium text-slate-500"
+                  className="font-semibold text-slate-800"
+                  unitClassName="font-sans font-semibold text-slate-800"
                 />
-              </h2>
-              <div className="inline-flex items-center gap-2 text-sm font-semibold">
+                ، بينما التكلفة الفعلية من مالك الخاص هي{' '}
                 <Money
-                  value={summary.netGainSar}
-                  showPlus
-                  className={summary.netGainSar >= 0 ? 'text-emerald-800' : 'text-rose-700'}
-                  unitClassName="text-xs font-sans font-medium opacity-80"
-                />
-                <SignedPercent percent={summary.netGainPercent} className="text-sm" />
-              </div>
+                  value={summary.totalOutOfPocketCostSar}
+                  className="font-semibold text-slate-950"
+                  unitClassName="font-sans font-semibold text-slate-950"
+                />{' '}
+                فقط.
+              </p>
             </div>
-            <p className="max-w-2xl text-xs leading-relaxed text-slate-500 sm:text-sm">
-              تملك حالياً{' '}
-              <SharesDisplay
-                shares={summary.totalSharesCount}
-                className="font-semibold text-slate-800"
-                unitClassName="font-sans font-semibold text-slate-800"
-              />{' '}
-              بقيمة سوقية{' '}
-              <Money
-                value={summary.totalMarketValueSar}
-                className="font-semibold text-slate-800"
-                unitClassName="font-sans font-semibold text-slate-800"
-              />
-              ، بينما التكلفة الفعلية من مالك الخاص هي{' '}
-              <Money
-                value={summary.totalOutOfPocketCostSar}
-                className="font-semibold text-slate-950"
-                unitClassName="font-sans font-semibold text-slate-950"
-              />{' '}
-              فقط.
-            </p>
+
+            <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenModal({ type: 'buy', preferProfits: summary.availableProfitPoolSar > 0 })
+                }
+                className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl bg-[#0F5132] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#0B3D26] sm:text-sm whitespace-nowrap shrink-0"
+              >
+                <Plus className="h-4 w-4 shrink-0" />
+                <span>شراء أسهم</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenModal({ type: 'dividend' })}
+                className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl border border-stone-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 transition-colors hover:bg-stone-50 sm:text-sm whitespace-nowrap shrink-0"
+              >
+                <TrendingUp className="h-4 w-4 text-emerald-800 shrink-0" />
+                <span>تسجيل أرباح</span>
+              </button>
+              <button
+                type="button"
+                onClick={onOpenStatementImport}
+                className="col-span-2 inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl border border-emerald-900/20 bg-emerald-50/70 px-3.5 py-2 text-xs font-semibold text-[#0F5132] transition-colors hover:bg-emerald-100/70 sm:col-span-1 sm:text-sm whitespace-nowrap shrink-0"
+              >
+                <FileSpreadsheet className="h-4 w-4 shrink-0" />
+                <span>استيراد كشف حساب</span>
+              </button>
+            </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5 sm:flex sm:flex-wrap sm:items-center lg:flex-nowrap lg:shrink-0">
-            <button
-              type="button"
-              onClick={onOpenStatementImport}
-              className="col-span-2 inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-emerald-900/20 bg-emerald-50/70 px-3.5 py-2 text-xs font-semibold text-[#0F5132] transition-colors hover:bg-emerald-100/70 sm:col-span-1 sm:px-3.5 sm:text-sm whitespace-nowrap shrink-0"
-            >
-              <FileSpreadsheet className="h-4 w-4 shrink-0" />
-              <span>استيراد كشف حساب</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onOpenModal({ type: 'dividend' })}
-              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-stone-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 transition-colors hover:bg-stone-50 sm:px-4 sm:text-sm whitespace-nowrap shrink-0"
-            >
-              <TrendingUp className="h-4 w-4 text-emerald-800 shrink-0" />
-              <span>تسجيل أرباح</span>
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                onOpenModal({ type: 'buy', preferProfits: summary.availableProfitPoolSar > 0 })
-              }
-              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-[#0F5132] px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#0B3D26] sm:px-4 sm:text-sm whitespace-nowrap shrink-0"
-            >
-              <Plus className="h-4 w-4 shrink-0" />
-              <span>شراء أسهم</span>
-            </button>
+          {/* Left Column (RTL — Directly Opposite Market Value): Dedicated Profits Box */}
+          <div
+            data-testid="hero-profits-box"
+            className="flex flex-col justify-between gap-3.5 rounded-2xl border border-emerald-900/15 bg-emerald-50/40 p-4 sm:p-5 lg:col-span-5"
+          >
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-sm font-bold text-emerald-950">الأرباح</p>
+                {totalPendingAnnouncedSar > 0 && (
+                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#0F5132]">
+                    <CalendarClock className="h-3.5 w-3.5" />
+                    <span>
+                      معلن <Money value={totalPendingAnnouncedSar} showPlus />
+                    </span>
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                <p
+                  data-testid="hero-profits-balance"
+                  className="text-2xl font-bold tracking-tight text-[#0F5132] sm:text-3xl"
+                >
+                  <Money
+                    value={summary.availableProfitPoolSar}
+                    unitClassName="text-sm sm:text-base font-sans font-medium text-emerald-900/70"
+                  />
+                </p>
+                {summary.totalProfitsWithdrawnSar > 0 && (
+                  <span className="text-xs text-slate-600">
+                    تم سحب <Money value={summary.totalProfitsWithdrawnSar} className="font-semibold text-slate-800" />
+                  </span>
+                )}
+              </div>
+
+              <p className="text-[11px] leading-relaxed text-emerald-950/75">
+                تُضاف التوزيعات المعلنة تلقائياً يوم الاستحقاق، ويُخصم منها تلقائياً عند شراء أسهم مجانية أو سحب الأرباح.
+              </p>
+
+              {pendingAnnouncements.length > 0 && (
+                <div className="mt-2 space-y-1.5 border-t border-emerald-900/10 pt-2">
+                  {pendingAnnouncements.slice(0, 3).map((ann) => {
+                    const calc = calculateAnnouncementPayoutSar(ann, transactions, assets);
+                    const matchedAsset = assets.find(
+                      (a) => canonicalSymbolKey(a.symbol) === canonicalSymbolKey(ann.symbol)
+                    );
+                    return (
+                      <div
+                        key={ann.id}
+                        className="flex items-center justify-between gap-2 rounded-lg bg-white/80 px-2.5 py-1.5 text-[11px]"
+                      >
+                        <div className="min-w-0 text-slate-700">
+                          <div className="truncate font-semibold text-slate-900">
+                            {matchedAsset?.name ?? stripTadawulSuffix(ann.symbol)}
+                          </div>
+                          <div className="text-[10px] text-slate-600">
+                            استحقاق{' '}
+                            <span className="font-mono font-medium text-slate-900 num-ltr inline-block">
+                              {ann.eligibilityDate}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <Money value={calc.payoutSar} showPlus className="font-bold text-[#0F5132]" />
+                          <button
+                            type="button"
+                            onClick={() => onDeleteAnnouncement(ann.id)}
+                            aria-label={`إلغاء إعلان توزيع ${matchedAsset?.name ?? ann.symbol}`}
+                            className="text-slate-400 hover:text-rose-700"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                data-testid="open-withdraw-profits-btn"
+                onClick={() => onOpenProfitModal({ mode: 'withdraw' })}
+                disabled={summary.availableProfitPoolSar <= 0}
+                className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-slate-950 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap"
+              >
+                <ArrowDownLeft className="h-3.5 w-3.5 shrink-0" />
+                <span>سحب الأرباح</span>
+              </button>
+              <button
+                type="button"
+                data-testid="open-announce-dividend-btn"
+                onClick={() => onOpenProfitModal({ mode: 'announce' })}
+                className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-emerald-900/25 bg-white px-3 py-1.5 text-xs font-semibold text-[#0F5132] transition-colors hover:bg-emerald-50 whitespace-nowrap"
+              >
+                <CalendarClock className="h-3.5 w-3.5 shrink-0" />
+                <span>إعلان توزيع</span>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -351,17 +504,32 @@ export function OverviewView({
               />
             </p>
             {summary.availableProfitPoolSar > 0 ? (
-              <button
-                type="button"
-                onClick={() => onOpenModal({ type: 'buy', preferProfits: true })}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-[#0F5132] underline-offset-4 hover:underline"
-              >
-                <Gift className="h-3.5 w-3.5" />
-                <span>اشترِ بها أسهماً مجانية الآن</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <button
+                  type="button"
+                  onClick={() => onOpenModal({ type: 'buy', preferProfits: true })}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#0F5132] underline-offset-4 hover:underline"
+                >
+                  <Gift className="h-3.5 w-3.5" />
+                  <span>اشترِ بها أسهماً مجانية</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenProfitModal({ mode: 'withdraw' })}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-slate-700 underline-offset-4 hover:text-slate-950 hover:underline"
+                >
+                  <ArrowDownLeft className="h-3.5 w-3.5" />
+                  <span>سحب</span>
+                </button>
+              </div>
             ) : (
               <p className="text-xs text-slate-500">
-                أعيد استثمار <Money value={summary.totalProfitsReinvestedSar} /> بالكامل
+                أعيد استثمار <Money value={summary.totalProfitsReinvestedSar} />
+                {summary.totalProfitsWithdrawnSar > 0 && (
+                  <>
+                    {' '}· سُحب <Money value={summary.totalProfitsWithdrawnSar} />
+                  </>
+                )}
               </p>
             )}
           </div>
@@ -490,6 +658,7 @@ export function OverviewView({
                     <th className="px-3 py-3">التكلفة من مالك الخاص</th>
                     <th className="px-3 py-3">متوسط التكلفة الفعلي</th>
                     <th className="px-3 py-3">القيمة السوقية</th>
+                    <th className="px-3 py-3">الأرباح</th>
                     <th className="py-3 pr-3 pl-6 text-left">إجراءات</th>
                   </tr>
                 </thead>
@@ -498,7 +667,9 @@ export function OverviewView({
                     <DesktopHoldingRow
                       key={h.asset.symbol}
                       holding={h}
+                      pendingForStock={announcedBySymbol.get(canonicalSymbolKey(h.asset.symbol)) ?? []}
                       onOpenModal={onOpenModal}
+                      onOpenProfitModal={onOpenProfitModal}
                       onDeleteStock={onDeleteStock}
                     />
                   ))}
@@ -512,7 +683,9 @@ export function OverviewView({
                 <MobileHoldingRow
                   key={h.asset.symbol}
                   holding={h}
+                  pendingForStock={announcedBySymbol.get(canonicalSymbolKey(h.asset.symbol)) ?? []}
                   onOpenModal={onOpenModal}
+                  onOpenProfitModal={onOpenProfitModal}
                   onDeleteStock={onDeleteStock}
                 />
               ))}
@@ -547,11 +720,15 @@ export function OverviewView({
 
 function DesktopHoldingRow({
   holding,
+  pendingForStock,
   onOpenModal,
+  onOpenProfitModal,
   onDeleteStock,
 }: {
   holding: HoldingPosition;
+  pendingForStock: Array<{ announcement: DividendAnnouncement; payoutSar: number }>;
   onOpenModal: OverviewViewProps['onOpenModal'];
+  onOpenProfitModal: OverviewViewProps['onOpenProfitModal'];
   onDeleteStock: OverviewViewProps['onDeleteStock'];
 }) {
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -698,6 +875,31 @@ function DesktopHoldingRow({
         </div>
       </td>
 
+      <td className="px-3 py-4">
+        <div className={`font-semibold ${holding.dividendsReceivedSar > 0 ? 'text-[#0F5132]' : 'text-slate-700'}`}>
+          <Money value={holding.dividendsReceivedSar} />
+        </div>
+        {pendingForStock.length > 0 ? (
+          <div className="mt-0.5 space-y-0.5 text-[11px] text-emerald-800">
+            {pendingForStock.slice(0, 2).map((item) => (
+              <div key={item.announcement.id} className="whitespace-nowrap">
+                معلن <Money value={item.payoutSar} showPlus className="font-semibold" /> ·{' '}
+                <span className="font-mono num-ltr">{item.announcement.eligibilityDate}</span>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => onOpenProfitModal({ mode: 'announce', symbol: holding.asset.symbol })}
+            aria-label={`إعلان توزيع أرباح لشركة ${holding.asset.name}`}
+            className="mt-0.5 text-[11px] font-medium text-emerald-800/80 hover:text-[#0F5132] hover:underline whitespace-nowrap"
+          >
+            + إعلان توزيع
+          </button>
+        )}
+      </td>
+
       <td className="py-4 pr-3 pl-6 text-left">
         {confirmingDelete ? (
           <div className="flex items-center justify-end gap-1.5">
@@ -756,11 +958,15 @@ function DesktopHoldingRow({
 
 function MobileHoldingRow({
   holding,
+  pendingForStock,
   onOpenModal,
+  onOpenProfitModal,
   onDeleteStock,
 }: {
   holding: HoldingPosition;
+  pendingForStock: Array<{ announcement: DividendAnnouncement; payoutSar: number }>;
   onOpenModal: OverviewViewProps['onOpenModal'];
+  onOpenProfitModal: OverviewViewProps['onOpenProfitModal'];
   onDeleteStock: OverviewViewProps['onDeleteStock'];
 }) {
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -832,9 +1038,9 @@ function MobileHoldingRow({
         </div>
       </div>
 
-      <div className="grid grid-cols-2 gap-3 border-t border-stone-100 pt-2.5 text-xs">
+      <div className="grid grid-cols-3 gap-2 border-t border-stone-100 pt-2.5 text-xs">
         <div>
-          <span className="block text-slate-500">التكلفة من مالك الخاص</span>
+          <span className="block text-slate-500">التكلفة من مالك</span>
           <span
             className={`mt-0.5 block font-semibold ${
               isFullyFree ? 'text-[#0F5132]' : 'text-slate-900'
@@ -843,15 +1049,37 @@ function MobileHoldingRow({
             <Money value={holding.outOfPocketCostSar} />
           </span>
         </div>
-        <div className="text-left">
-          <span className="block text-slate-500">متوسط التكلفة الفعلي</span>
+        <div>
+          <span className="block text-slate-500">متوسط التكلفة</span>
           <span
             className={`mt-0.5 block font-semibold ${
               isFullyFree ? 'text-[#0F5132]' : 'text-slate-900'
             }`}
           >
-            <Money value={holding.effectiveCostPerShareSar} /> / سهم
+            <Money value={holding.effectiveCostPerShareSar} />
           </span>
+        </div>
+        <div className="text-left">
+          <span className="block text-slate-500">الأرباح</span>
+          <span className="mt-0.5 block font-semibold text-[#0F5132]">
+            <Money value={holding.dividendsReceivedSar} />
+          </span>
+          {pendingForStock.length > 0 ? (
+            <span className="block text-[10px] font-medium text-emerald-800">
+              معلن <Money value={pendingForStock[0].payoutSar} showPlus /> ·{' '}
+              <span className="font-mono num-ltr inline-block">
+                {pendingForStock[0].announcement.eligibilityDate}
+              </span>
+            </span>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onOpenProfitModal({ mode: 'announce', symbol: holding.asset.symbol })}
+              className="text-[10px] font-medium text-emerald-800 hover:underline"
+            >
+              + إعلان توزيع
+            </button>
+          )}
         </div>
       </div>
 
