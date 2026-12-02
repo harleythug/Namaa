@@ -138,6 +138,7 @@ export interface LivePriceUpdateItem {
   asOf: string;
   officialName?: string;
   officialSector?: string;
+  dividendYieldPercent?: number;
 }
 
 export interface LivePriceRefreshResponse {
@@ -231,6 +232,7 @@ export interface FetchedDividendAnnouncement {
   paymentDate?: string;
   note?: string;
   sourceName?: string;
+  status?: 'upcoming' | 'due_today' | 'recent';
 }
 
 export interface DividendAnnouncementsLookupResponse {

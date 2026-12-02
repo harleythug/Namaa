@@ -1,6 +1,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import type { DividendAnnouncement, PortfolioTransaction, StockAsset } from '../types/portfolio';
+import type {
+  DividendAnnouncement,
+  FetchedDividendAnnouncement,
+  PortfolioTransaction,
+  StockAsset,
+} from '../types/portfolio';
 import { calculatePortfolioSummary } from './portfolioMath';
 import {
   ANNOUNCED_DIVIDEND_PREFIX,
@@ -9,6 +14,8 @@ import {
   calculateEligibleSharesAsOf,
   decodeAnnouncementFromTxDoc,
   encodeAnnouncementAsTxRecord,
+  mergeLiveFetchedAnnouncements,
+  parseArabicNumber,
   reconcileDueDividendAnnouncements,
 } from './dividendAnnouncements';
 
@@ -243,5 +250,82 @@ describe('dividendAnnouncements calculation and eligibility-date auto-credit', (
     assert.equal(decoded.eligibilityDate, '2026-12-20');
     assert.equal(decoded.paymentDate, '2026-12-30');
     assert.equal(decoded.note, 'توزيع الربع الرابع');
+  });
+
+  it('parses Arabic-Indic digits and decimal separators reliably', () => {
+    assert.equal(parseArabicNumber('٠.٣٥'), 0.35);
+    assert.equal(parseArabicNumber('١٫٢٥'), 1.25);
+    assert.equal(parseArabicNumber('0,48'), 0.48);
+    assert.equal(parseArabicNumber('  250.5 '), 250.5);
+  });
+
+  it('merges live fetched upcoming & recent dividends cleanly while skipping already-recorded and dismissed items', () => {
+    const fetched: FetchedDividendAnnouncement[] = [
+      {
+        symbol: '2222',
+        companyName: 'أرامكو السعودية',
+        dividendPerShare: 0.34,
+        currency: 'SAR',
+        eligibilityDate: '2026-12-18',
+        status: 'upcoming',
+      },
+      {
+        symbol: '2222',
+        companyName: 'أرامكو السعودية',
+        dividendPerShare: 0.3393,
+        currency: 'SAR',
+        eligibilityDate: '2026-11-17',
+        status: 'recent',
+      },
+      {
+        symbol: 'AAPL',
+        companyName: 'أبل',
+        dividendPerShare: 0.27,
+        currency: 'USD',
+        eligibilityDate: '2026-11-12',
+        status: 'recent',
+      },
+    ];
+
+    // AAPL already has a manual dividend recorded on 2026-11-15 (within 25 days) -> should be skipped!
+    const txsWithAaplDiv: PortfolioTransaction[] = [
+      ...SAMPLE_TXS,
+      {
+        id: 'manual-aapl-div',
+        date: '2026-11-15',
+        type: 'dividend',
+        symbol: 'AAPL',
+        totalAmountSar: 10.13,
+      },
+    ];
+
+    const res = mergeLiveFetchedAnnouncements({
+      fetched,
+      existingAnnouncements: [],
+      transactions: txsWithAaplDiv,
+      assets: SAMPLE_ASSETS,
+      dismissedKeys: new Set(),
+      todayIso: '2026-12-02',
+    });
+
+    assert.equal(res.newUpcomingToTrack.length, 1);
+    assert.equal(res.newUpcomingToTrack[0].symbol, '2222');
+    assert.equal(res.newUpcomingToTrack[0].eligibilityDate, '2026-12-18');
+
+    // Aramco 2026-11-17 is recent & unrecorded; AAPL was skipped due to nearby manual dividend
+    assert.equal(res.unrecordedRecentDividends.length, 1);
+    assert.equal(res.unrecordedRecentDividends[0].symbol, '2222');
+    assert.equal(res.unrecordedRecentDividends[0].eligibilityDate, '2026-11-17');
+
+    // Dismissing 2222|2026-12-18 prevents re-tracking it on subsequent scans
+    const resAfterDismiss = mergeLiveFetchedAnnouncements({
+      fetched,
+      existingAnnouncements: [],
+      transactions: txsWithAaplDiv,
+      assets: SAMPLE_ASSETS,
+      dismissedKeys: new Set(['2222|2026-12-18']),
+      todayIso: '2026-12-02',
+    });
+    assert.equal(resAfterDismiss.newUpcomingToTrack.length, 0);
   });
 });

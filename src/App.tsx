@@ -25,6 +25,7 @@ import {
   DEFAULT_ZAKAT_SETTINGS,
   type ActiveTab,
   type DividendAnnouncement,
+  type FetchedDividendAnnouncement,
   type GroundedSource,
   type PortfolioTransaction,
   type StockAsset,
@@ -39,11 +40,17 @@ import {
 } from './data/seedPortfolio';
 import { calculatePortfolioSummary, canonicalSymbolKey } from './utils/portfolioMath';
 import {
+  buildAnnouncementDedupeKey,
   getLocalTodayIso,
+  mergeLiveFetchedAnnouncements,
   PROFIT_WITHDRAWAL_SYMBOL,
   reconcileDueDividendAnnouncements,
 } from './utils/dividendAnnouncements';
-import { refreshLivePrices, researchPortfolioZakat } from './services/api';
+import {
+  fetchAnnouncedDividends,
+  refreshLivePrices,
+  researchPortfolioZakat,
+} from './services/api';
 import { auth, googleProvider } from './firebase';
 import {
   deleteCloudPortfolio,
@@ -88,6 +95,7 @@ const ZAKAT_SETTINGS_KEY = 'namaa_zakat_settings_v1';
 const MONTHLY_GOAL_KEY = 'namaa_monthly_goal_v1';
 const WATCHLIST_KEY = 'namaa_watchlist_v1';
 const DIVIDEND_ANNOUNCEMENTS_KEY = 'namaa_dividend_announcements_v1';
+const DISMISSED_DIVIDENDS_KEY = 'namaa_dismissed_dividends_v1';
 const CLOUD_SYNC_META_KEY = 'namaa_cloud_sync_meta_v1';
 const SIDEBAR_OPEN_KEY = 'namaa_sidebar_open_v1';
 
@@ -222,6 +230,17 @@ function loadInitialDividendAnnouncements(): DividendAnnouncement[] {
   }
 }
 
+function loadInitialDismissedDividends(): string[] {
+  try {
+    const raw = window.localStorage.getItem(DISMISSED_DIVIDENDS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
 const NAV_ITEMS: Array<{
   id: ActiveTab;
   label: string;
@@ -243,6 +262,11 @@ export default function App() {
   const [dividendAnnouncements, setDividendAnnouncements] = useState<DividendAnnouncement[]>(
     loadInitialDividendAnnouncements
   );
+  const [dismissedDividendKeys, setDismissedDividendKeys] = useState<string[]>(
+    loadInitialDismissedDividends
+  );
+  const [rawFetchedDividends, setRawFetchedDividends] = useState<FetchedDividendAnnouncement[]>([]);
+  const [isCheckingDividends, setIsCheckingDividends] = useState(false);
   const [todayIso, setTodayIso] = useState<string>(() => getLocalTodayIso());
   const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
 
@@ -297,6 +321,10 @@ export default function App() {
   const [isDeleteDataModalOpen, setIsDeleteDataModalOpen] = useState(false);
 
   const hasAutoSyncedOnOpen = useRef(false);
+  const isCheckingDividendsRef = useRef(false);
+  const lastAutoCheckedDividendsKeyRef = useRef<string>('');
+  const dismissedDividendKeysRef = useRef<string[]>(dismissedDividendKeys);
+  dismissedDividendKeysRef.current = dismissedDividendKeys;
   const latestStateRef = useRef({
     portfolio,
     zakatSettings,
@@ -355,6 +383,17 @@ export default function App() {
       // Ignore quota errors cleanly
     }
   }, [dividendAnnouncements]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        DISMISSED_DIVIDENDS_KEY,
+        JSON.stringify(dismissedDividendKeys.slice(-200))
+      );
+    } catch {
+      // Ignore quota errors cleanly
+    }
+  }, [dismissedDividendKeys]);
 
   useEffect(() => {
     try {
@@ -437,6 +476,9 @@ export default function App() {
     setZakatSettings(emptySnapshot.zakatSettings);
     setMonthlyDividendGoalSar(emptySnapshot.monthlyDividendGoalSar);
     setDividendAnnouncements([]);
+    setRawFetchedDividends([]);
+    setDismissedDividendKeys([]);
+    lastAutoCheckedDividendsKeyRef.current = '';
     setPriceSources([]);
     setZakatSources([]);
 
@@ -444,6 +486,7 @@ export default function App() {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(emptySnapshot.portfolio));
       window.localStorage.setItem(WATCHLIST_KEY, JSON.stringify(emptySnapshot.watchlist));
       window.localStorage.setItem(DIVIDEND_ANNOUNCEMENTS_KEY, JSON.stringify([]));
+      window.localStorage.removeItem(DISMISSED_DIVIDENDS_KEY);
       window.localStorage.removeItem(ZAKAT_SETTINGS_KEY);
       window.localStorage.removeItem(MONTHLY_GOAL_KEY);
     } catch {
@@ -831,6 +874,134 @@ export default function App() {
     return map;
   }, [summary.holdings]);
 
+  const detectedRecentDividends = useMemo(() => {
+    if (rawFetchedDividends.length === 0) return [];
+    const merged = mergeLiveFetchedAnnouncements({
+      fetched: rawFetchedDividends,
+      existingAnnouncements: dividendAnnouncements,
+      transactions: portfolio.transactions,
+      assets: portfolio.assets,
+      dismissedKeys: new Set(dismissedDividendKeys),
+      todayIso,
+    });
+    return merged.unrecordedRecentDividends;
+  }, [
+    rawFetchedDividends,
+    dividendAnnouncements,
+    portfolio.transactions,
+    portfolio.assets,
+    dismissedDividendKeys,
+    todayIso,
+  ]);
+
+  const handleCheckLiveDividends = useCallback(
+    async (assetsOverride?: StockAsset[]) => {
+      const currentState = latestStateRef.current;
+      const targetAssets = assetsOverride ?? currentState.portfolio.assets;
+      if (targetAssets.length === 0 || isCheckingDividendsRef.current) return;
+
+      isCheckingDividendsRef.current = true;
+      setIsCheckingDividends(true);
+      try {
+        const res = await fetchAnnouncedDividends(targetAssets);
+        const fetchedList = Array.isArray(res.announcements) ? res.announcements : [];
+        setRawFetchedDividends(fetchedList);
+
+        if (fetchedList.length === 0) return;
+
+        const freshState = latestStateRef.current;
+        const currentToday = getLocalTodayIso();
+        const merged = mergeLiveFetchedAnnouncements({
+          fetched: fetchedList,
+          existingAnnouncements: freshState.dividendAnnouncements,
+          transactions: freshState.portfolio.transactions,
+          assets: freshState.portfolio.assets,
+          dismissedKeys: new Set(dismissedDividendKeysRef.current),
+          todayIso: currentToday,
+        });
+
+        if (merged.newUpcomingToTrack.length > 0) {
+          const reconciled = reconcileDueDividendAnnouncements({
+            announcements: merged.newUpcomingToTrack,
+            transactions: freshState.portfolio.transactions,
+            assets: freshState.portfolio.assets,
+            todayIso: currentToday,
+          });
+
+          let mutated = false;
+          if (reconciled.addedTransactions.length > 0) {
+            setPortfolio((prev) => {
+              const existingIds = new Set(prev.transactions.map((tx) => tx.id));
+              const uniqueAdded = reconciled.addedTransactions.filter(
+                (tx) => !existingIds.has(tx.id)
+              );
+              if (uniqueAdded.length === 0) return prev;
+              return {
+                ...prev,
+                transactions: [...prev.transactions, ...uniqueAdded],
+              };
+            });
+            mutated = true;
+          }
+
+          if (reconciled.remainingAnnouncements.length > 0) {
+            setDividendAnnouncements((prev) => {
+              const existingKeys = new Set(
+                prev.map(
+                  (a) => `${canonicalSymbolKey(a.symbol)}|${a.eligibilityDate.slice(0, 10)}`
+                )
+              );
+              const uniqueNext = reconciled.remainingAnnouncements.filter(
+                (a) =>
+                  !existingKeys.has(
+                    `${canonicalSymbolKey(a.symbol)}|${a.eligibilityDate.slice(0, 10)}`
+                  )
+              );
+              if (uniqueNext.length === 0) return prev;
+              return [...prev, ...uniqueNext].sort((a, b) =>
+                a.eligibilityDate.localeCompare(b.eligibilityDate)
+              );
+            });
+            mutated = true;
+          }
+
+          if (mutated) {
+            markUserMutation();
+          }
+        }
+      } catch {
+        // Keep UI smooth if live dividend endpoint is temporarily unavailable
+      } finally {
+        isCheckingDividendsRef.current = false;
+        setIsCheckingDividends(false);
+      }
+    },
+    [markUserMutation]
+  );
+
+  const heldSymbolsKey = useMemo(
+    () =>
+      summary.holdings
+        .map((h) => canonicalSymbolKey(h.asset.symbol))
+        .filter(Boolean)
+        .sort()
+        .join(','),
+    [summary.holdings]
+  );
+
+  // Automatically check official Tadawul & US dividend announcements on load and whenever holdings change
+  useEffect(() => {
+    if (!heldSymbolsKey) {
+      lastAutoCheckedDividendsKeyRef.current = '';
+      setRawFetchedDividends([]);
+      return;
+    }
+    if (lastAutoCheckedDividendsKeyRef.current === heldSymbolsKey) return;
+    lastAutoCheckedDividendsKeyRef.current = heldSymbolsKey;
+    const heldAssets = summary.holdings.map((h) => h.asset);
+    void handleCheckLiveDividends(heldAssets);
+  }, [heldSymbolsKey, summary.holdings, handleCheckLiveDividends]);
+
   const handleRefreshPrices = useCallback(
     async (assetsOverride?: StockAsset[]) => {
       const targetAssets = assetsOverride ?? portfolio.assets;
@@ -861,6 +1032,10 @@ export default function App() {
                   : asset.sector,
               currentPrice: live.price,
               changePercent: live.changePercent,
+              dividendYieldPercent:
+                typeof live.dividendYieldPercent === 'number' && live.dividendYieldPercent > 0
+                  ? live.dividendYieldPercent
+                  : asset.dividendYieldPercent,
               priceSource: live.sourceName,
               lastUpdatedAt: result.updatedAt,
             };
@@ -1097,8 +1272,78 @@ export default function App() {
   };
 
   const handleDeleteDividendAnnouncement = (id: string) => {
+    const target = latestStateRef.current.dividendAnnouncements.find((ann) => ann.id === id);
+    if (target) {
+      const dedupeKey = buildAnnouncementDedupeKey(
+        target.symbol,
+        target.eligibilityDate,
+        target.dividendPerShare
+      );
+      const symDateKey = `${canonicalSymbolKey(target.symbol)}|${target.eligibilityDate.slice(0, 10)}`;
+      setDismissedDividendKeys((prev) => Array.from(new Set([...prev, dedupeKey, symDateKey])));
+    }
     setDividendAnnouncements((prev) => prev.filter((ann) => ann.id !== id));
     markUserMutation();
+  };
+
+  const handleAcceptDetectedDividend = (item: FetchedDividendAnnouncement) => {
+    handleAddDividendAnnouncement({
+      symbol: item.symbol,
+      dividendPerShare: item.dividendPerShare,
+      currency: item.currency,
+      eligibilityDate: item.eligibilityDate,
+      paymentDate: item.paymentDate,
+      note: item.note || `توزيع أرباح رسمي (${item.sourceName ?? 'تداول'})`,
+    });
+  };
+
+  const handleAcceptAllDetectedDividends = () => {
+    if (detectedRecentDividends.length === 0) return;
+    const currentToday = getLocalTodayIso();
+    const batchAnnouncements: DividendAnnouncement[] = detectedRecentDividends.map((item) => {
+      const cleanSym = canonicalSymbolKey(item.symbol);
+      const safeDate = item.eligibilityDate.replace(/[^0-9]/g, '').slice(0, 8);
+      return {
+        id: `ann_accept_${cleanSym}_${safeDate}_${Math.random().toString(36).slice(2, 6)}`,
+        symbol: item.symbol,
+        dividendPerShare: item.dividendPerShare,
+        currency: item.currency,
+        eligibilityDate: item.eligibilityDate,
+        paymentDate: item.paymentDate,
+        note: item.note || `توزيع أرباح رسمي (${item.sourceName ?? 'تداول'})`,
+        createdAt: new Date().toISOString(),
+      };
+    });
+
+    const reconciled = reconcileDueDividendAnnouncements({
+      announcements: batchAnnouncements,
+      transactions: portfolio.transactions,
+      assets: portfolio.assets,
+      todayIso: currentToday,
+    });
+
+    if (reconciled.addedTransactions.length > 0) {
+      setPortfolio((prev) => {
+        const existingIds = new Set(prev.transactions.map((tx) => tx.id));
+        const uniqueAdded = reconciled.addedTransactions.filter((tx) => !existingIds.has(tx.id));
+        if (uniqueAdded.length === 0) return prev;
+        return {
+          ...prev,
+          transactions: [...prev.transactions, ...uniqueAdded],
+        };
+      });
+      markUserMutation();
+    }
+  };
+
+  const handleDismissDetectedDividend = (item: FetchedDividendAnnouncement) => {
+    const dedupeKey = buildAnnouncementDedupeKey(
+      item.symbol,
+      item.eligibilityDate,
+      item.dividendPerShare
+    );
+    const symDateKey = `${canonicalSymbolKey(item.symbol)}|${item.eligibilityDate.slice(0, 10)}`;
+    setDismissedDividendKeys((prev) => Array.from(new Set([...prev, dedupeKey, symDateKey])));
   };
 
   const handleWithdrawProfits = (payload: { amountSar: number; date: string; note: string }) => {
@@ -1188,6 +1433,9 @@ export default function App() {
       const nextAnnouncements = scope === 'portfolio' || scope === 'all' ? [] : dividendAnnouncements;
       if (scope === 'portfolio' || scope === 'all') {
         setDividendAnnouncements([]);
+        setRawFetchedDividends([]);
+        setDismissedDividendKeys([]);
+        lastAutoCheckedDividendsKeyRef.current = '';
       }
 
       try {
@@ -1195,6 +1443,7 @@ export default function App() {
         window.localStorage.setItem(WATCHLIST_KEY, JSON.stringify(nextSnapshot.watchlist));
         if (scope === 'portfolio' || scope === 'all') {
           window.localStorage.setItem(DIVIDEND_ANNOUNCEMENTS_KEY, JSON.stringify([]));
+          window.localStorage.removeItem(DISMISSED_DIVIDENDS_KEY);
         }
         if (scope === 'all') {
           window.localStorage.removeItem(ZAKAT_SETTINGS_KEY);
@@ -1491,11 +1740,20 @@ export default function App() {
                 assets={portfolio.assets}
                 transactions={portfolio.transactions}
                 pendingAnnouncements={dividendAnnouncements}
+                detectedRecentDividends={detectedRecentDividends}
+                isCheckingDividends={isCheckingDividends}
                 isRefreshingPrices={isRefreshingPrices}
                 lastSyncedAt={lastSyncedAt}
                 priceSources={priceSources}
                 syncError={syncError}
-                onRefreshPrices={() => void handleRefreshPrices()}
+                onRefreshPrices={() => {
+                  void handleRefreshPrices();
+                  void handleCheckLiveDividends();
+                }}
+                onCheckLiveDividends={() => void handleCheckLiveDividends()}
+                onAcceptDetectedDividend={handleAcceptDetectedDividend}
+                onAcceptAllDetectedDividends={handleAcceptAllDetectedDividends}
+                onDismissDetectedDividend={handleDismissDetectedDividend}
                 onOpenModal={handleOpenModal}
                 onOpenProfitModal={({ mode, symbol }) =>
                   setProfitModalState({ open: true, mode, symbol })

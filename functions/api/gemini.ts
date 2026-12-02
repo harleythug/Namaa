@@ -140,6 +140,7 @@ interface LiveQuoteResult {
   longName?: string;
   peRatio?: number;
   sector?: string;
+  dividendYieldPercent?: number;
 }
 
 const SAUDI_EXCHANGE_SOURCE_NAME = 'سوق الأسهم السعودي (تداول)';
@@ -320,6 +321,7 @@ async function fetchTadawulBatchQuotes(codes: string[]): Promise<Map<string, Liv
           'currency',
           'price_earnings_ttm',
           'sector',
+          'dividends_yield_current',
         ],
       }),
       signal: controller.signal,
@@ -330,7 +332,7 @@ async function fetchTadawulBatchQuotes(codes: string[]): Promise<Map<string, Liv
     const payload = (await res.json()) as {
       data?: Array<{
         s?: string;
-        d?: [unknown, unknown, unknown, unknown, unknown, unknown, unknown];
+        d?: [unknown, unknown, unknown, unknown, unknown, unknown, unknown, unknown];
       }>;
     };
 
@@ -350,6 +352,11 @@ async function fetchTadawulBatchQuotes(codes: string[]): Promise<Map<string, Liv
       const peRatio = Number.isFinite(peRaw) && peRaw > 0 ? Math.round(peRaw * 100) / 100 : undefined;
       const description = typeof row.d?.[1] === 'string' ? row.d[1].trim() : undefined;
       const sector = typeof row.d?.[6] === 'string' ? row.d[6].trim() : undefined;
+      const yieldRaw = Number(row.d?.[7]);
+      const dividendYieldPercent =
+        Number.isFinite(yieldRaw) && yieldRaw >= 0 && yieldRaw <= 100
+          ? Math.round(yieldRaw * 100) / 100
+          : undefined;
 
       result.set(code, {
         symbol: code,
@@ -362,6 +369,7 @@ async function fetchTadawulBatchQuotes(codes: string[]): Promise<Map<string, Liv
         longName: description || undefined,
         peRatio,
         sector,
+        dividendYieldPercent,
       });
     }
   } catch {
@@ -626,6 +634,7 @@ async function handlePrices(body: Record<string, unknown>, env: CloudflareEnv): 
       asOf: string;
       officialName?: string;
       officialSector?: string;
+      dividendYieldPercent?: number;
     }
   > = {};
   const sources: Array<{ title: string; uri: string }> = [];
@@ -673,6 +682,9 @@ async function handlePrices(body: Record<string, unknown>, env: CloudflareEnv): 
         sourceName: tQuote.sourceName,
         asOf: tQuote.asOf,
         ...(official ? { officialName: official.name, officialSector: official.sector } : {}),
+        ...(typeof tQuote.dividendYieldPercent === 'number' && tQuote.dividendYieldPercent > 0
+          ? { dividendYieldPercent: tQuote.dividendYieldPercent }
+          : {}),
       };
       validPrices[item.symbol] = priceEntry;
       if (code && code !== item.symbol) {
@@ -1712,6 +1724,211 @@ async function handleStatement(body: Record<string, unknown>, env: CloudflareEnv
  * Reads GEMINI_API_KEY exclusively from context.env on the server side so
  * no API key is ever bundled into or exposed in the user's browser.
  */
+interface LiveDividendEntry {
+  symbol: string;
+  companyName: string;
+  dividendPerShare: number;
+  currency: 'SAR' | 'USD';
+  eligibilityDate: string;
+  paymentDate?: string;
+  note?: string;
+  sourceName: string;
+  status: 'upcoming' | 'due_today' | 'recent';
+}
+
+function unixSecondsToIsoDate(raw: unknown): string | null {
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  const iso = new Date(num * 1000).toISOString().slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(iso) ? iso : null;
+}
+
+function classifyDividendStatus(eligIso: string, todayIso: string): 'upcoming' | 'due_today' | 'recent' {
+  if (eligIso > todayIso) return 'upcoming';
+  if (eligIso === todayIso) return 'due_today';
+  return 'recent';
+}
+
+function isWithinRecentWindow(eligIso: string, todayIso: string, maxPastDays = 120): boolean {
+  if (eligIso >= todayIso) return true;
+  const msElig = Date.parse(`${eligIso}T00:00:00Z`);
+  const msToday = Date.parse(`${todayIso}T00:00:00Z`);
+  if (!Number.isFinite(msElig) || !Number.isFinite(msToday)) return false;
+  const diffDays = Math.round((msToday - msElig) / 86400000);
+  return diffDays >= 0 && diffDays <= maxPastDays;
+}
+
+async function fetchTadawulBatchDividends(
+  items: Array<{ symbol: string; name: string; currency: 'SAR' | 'USD' }>,
+  todayIso: string
+): Promise<LiveDividendEntry[]> {
+  const codeToItem = new Map<string, { symbol: string; name: string; currency: 'SAR' | 'USD' }>();
+  for (const item of items) {
+    const code = extractTadawulCode(item.symbol);
+    if (code) {
+      codeToItem.set(code, item);
+    }
+  }
+  const codes = Array.from(codeToItem.keys());
+  if (codes.length === 0) return [];
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+    const res = await fetch('https://scanner.tradingview.com/ksa/scan', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': 'Mozilla/5.0 (compatible; NamaaPortfolio/1.0)',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        symbols: {
+          tickers: codes.map((code) => `TADAWUL:${code}`),
+        },
+        columns: [
+          'name',
+          'dividend_ex_date_upcoming',
+          'dividend_amount_upcoming',
+          'dividend_payment_date_upcoming',
+          'dividend_ex_date_recent',
+          'dividend_amount_recent',
+          'dividend_payment_date_recent',
+        ],
+      }),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) return [];
+
+    const payload = (await res.json()) as {
+      data?: Array<{
+        s?: string;
+        d?: [unknown, unknown, unknown, unknown, unknown, unknown, unknown];
+      }>;
+    };
+
+    const entries: LiveDividendEntry[] = [];
+    for (const row of payload?.data ?? []) {
+      const ticker = typeof row.s === 'string' ? row.s : '';
+      const rawCode = ticker.includes(':') ? ticker.split(':')[1] : String(row.d?.[0] ?? '');
+      const code = extractTadawulCode(rawCode);
+      if (!code) continue;
+      const meta = codeToItem.get(code);
+      if (!meta) continue;
+
+      const upEx = unixSecondsToIsoDate(row.d?.[1]);
+      const upAmt = Number(row.d?.[2]);
+      const upPay = unixSecondsToIsoDate(row.d?.[3]) ?? undefined;
+      if (upEx && Number.isFinite(upAmt) && upAmt > 0 && isWithinRecentWindow(upEx, todayIso, 120)) {
+        const rounded = Math.round(upAmt * 10000) / 10000;
+        entries.push({
+          symbol: meta.symbol,
+          companyName: meta.name || meta.symbol,
+          dividendPerShare: rounded,
+          currency: 'SAR',
+          eligibilityDate: upEx,
+          paymentDate: upPay,
+          note: `توزيع أرباح معلن (${rounded} ر.س/سهم)`,
+          sourceName: SAUDI_EXCHANGE_SOURCE_NAME,
+          status: classifyDividendStatus(upEx, todayIso),
+        });
+      }
+
+      const recEx = unixSecondsToIsoDate(row.d?.[4]);
+      const recAmt = Number(row.d?.[5]);
+      const recPay = unixSecondsToIsoDate(row.d?.[6]) ?? undefined;
+      if (
+        recEx &&
+        recEx !== upEx &&
+        Number.isFinite(recAmt) &&
+        recAmt > 0 &&
+        isWithinRecentWindow(recEx, todayIso, 120)
+      ) {
+        const rounded = Math.round(recAmt * 10000) / 10000;
+        entries.push({
+          symbol: meta.symbol,
+          companyName: meta.name || meta.symbol,
+          dividendPerShare: rounded,
+          currency: 'SAR',
+          eligibilityDate: recEx,
+          paymentDate: recPay,
+          note:
+            recEx >= todayIso
+              ? `توزيع أرباح معلن (${rounded} ر.س/سهم)`
+              : `أحدث توزيع أرباح رسمي (${rounded} ر.س/سهم)`,
+          sourceName: SAUDI_EXCHANGE_SOURCE_NAME,
+          status: classifyDividendStatus(recEx, todayIso),
+        });
+      }
+    }
+    return entries;
+  } catch {
+    return [];
+  }
+}
+
+async function fetchYahooDividendEvents(
+  item: { symbol: string; name: string; market: 'TADAWUL' | 'US'; currency: 'SAR' | 'USD' },
+  todayIso: string
+): Promise<LiveDividendEntry[]> {
+  try {
+    const code = extractTadawulCode(item.symbol);
+    const yahooSym = code ? `${code}.SR` : item.symbol.trim().toUpperCase();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+    const res = await fetch(
+      `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yahooSym)}?interval=1d&range=6mo&events=div`,
+      {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; NamaaPortfolio/1.0)',
+          Accept: 'application/json',
+        },
+        signal: controller.signal,
+      }
+    );
+    clearTimeout(timer);
+    if (!res.ok) return [];
+
+    const data = (await res.json()) as {
+      chart?: {
+        result?: Array<{
+          events?: {
+            dividends?: Record<string, { date?: number; amount?: number }>;
+          };
+        }>;
+      };
+    };
+
+    const rawDivs = Object.values(data?.chart?.result?.[0]?.events?.dividends ?? {});
+    const entries: LiveDividendEntry[] = [];
+    for (const d of rawDivs) {
+      const exIso = unixSecondsToIsoDate(d?.date);
+      const amt = Number(d?.amount);
+      if (!exIso || !Number.isFinite(amt) || amt <= 0) continue;
+      if (!isWithinRecentWindow(exIso, todayIso, 120)) continue;
+      const rounded = Math.round(amt * 10000) / 10000;
+      const unit = item.currency === 'USD' ? '$' : 'ر.س';
+      entries.push({
+        symbol: item.symbol,
+        companyName: item.name || item.symbol,
+        dividendPerShare: rounded,
+        currency: item.currency,
+        eligibilityDate: exIso,
+        note:
+          exIso >= todayIso
+            ? `توزيع أرباح معلن (${rounded} ${unit}/سهم)`
+            : `أحدث توزيع أرباح رسمي (${rounded} ${unit}/سهم)`,
+        sourceName: code ? SAUDI_EXCHANGE_SOURCE_NAME : 'Yahoo Finance',
+        status: classifyDividendStatus(exIso, todayIso),
+      });
+    }
+    return entries.sort((a, b) => b.eligibilityDate.localeCompare(a.eligibilityDate)).slice(0, 2);
+  } catch {
+    return [];
+  }
+}
+
 async function handleDividendAnnouncements(
   body: Record<string, unknown>,
   env: CloudflareEnv
@@ -1727,7 +1944,7 @@ async function handleDividendAnnouncements(
     market: 'TADAWUL' | 'US';
     currency: 'SAR' | 'USD';
   }> = symbolsInput
-    .slice(0, 15)
+    .slice(0, 60)
     .map((item: Record<string, unknown>) => ({
       symbol: String(item.symbol ?? '').trim().toUpperCase().replace(/\.SR$/i, ''),
       name: String(item.name ?? '').trim(),
@@ -1740,103 +1957,167 @@ async function handleDividendAnnouncements(
     return jsonResponse({ announcements: [], sources: [], fetchedAt: new Date().toISOString() });
   }
 
-  if (!env?.GEMINI_API_KEY) {
-    return jsonResponse({
-      announcements: [],
-      sources: [],
-      fetchedAt: new Date().toISOString(),
-    });
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const sources: Array<{ title: string; uri: string }> = [];
+  const seenUris = new Set<string>();
+  const addSource = (title: string, uri: string) => {
+    if (isSafeHttpUrl(uri) && !seenUris.has(uri)) {
+      seenUris.add(uri);
+      sources.push({ title, uri });
+    }
+  };
+
+  const dedupedMap = new Map<string, LiveDividendEntry>();
+  const addEntry = (entry: LiveDividendEntry) => {
+    const key = `${entry.symbol}|${entry.eligibilityDate}`;
+    const existing = dedupedMap.get(key);
+    if (!existing) {
+      dedupedMap.set(key, entry);
+    } else if (!existing.paymentDate && entry.paymentDate) {
+      dedupedMap.set(key, { ...existing, paymentDate: entry.paymentDate });
+    }
+  };
+
+  // 1) Fast direct batch query from Tadawul live scanner (covers upcoming & recent Saudi dividends, zero API key required)
+  const saudiItems = sanitized.filter((s) => Boolean(extractTadawulCode(s.symbol)));
+  const usItems = sanitized.filter((s) => !extractTadawulCode(s.symbol));
+
+  const tadawulBatch = await fetchTadawulBatchDividends(saudiItems, todayIso);
+  if (tadawulBatch.length > 0) {
+    addSource(SAUDI_EXCHANGE_SOURCE_NAME, SAUDI_EXCHANGE_SOURCE_URL);
+    for (const entry of tadawulBatch) {
+      addEntry(entry);
+    }
   }
 
-  const todayIso = new Date().toISOString().slice(0, 10);
-  const stockList = sanitized.map((s) => `- ${s.symbol} | ${s.name} (${s.market}, ${s.currency})`).join('\n');
-  const prompt = `Today's date is ${todayIso}.
-Search official Saudi Exchange Tadawul (saudiexchange.sa), Argaam (argaam.com), and official company IR announcements for VERIFIED announced cash dividend distributions (توزيع أرباح نقدية معلن) for ONLY these companies:
+  // 2) Direct Yahoo Finance dividend events for US stocks + any Saudi stock missing from batch
+  const coveredSymbols = new Set(tadawulBatch.map((e) => e.symbol));
+  const yahooTargets = [
+    ...usItems,
+    ...saudiItems.filter((s) => !coveredSymbols.has(s.symbol)).slice(0, 12),
+  ];
+
+  const CHUNK_SIZE = 8;
+  for (let i = 0; i < yahooTargets.length; i += CHUNK_SIZE) {
+    const chunk = yahooTargets.slice(i, i + CHUNK_SIZE);
+    const chunkLists = await Promise.all(chunk.map((item) => fetchYahooDividendEvents(item, todayIso)));
+    for (const list of chunkLists) {
+      for (const entry of list) {
+        addEntry(entry);
+      }
+    }
+  }
+  if (usItems.length > 0 && dedupedMap.size > tadawulBatch.length) {
+    addSource('Yahoo Finance', 'https://finance.yahoo.com/');
+  }
+
+  // 3) Optional Gemini + Google Search enrichment for freshly announced upcoming Tadawul dividends when API key exists
+  if (env?.GEMINI_API_KEY && sanitized.length <= 20) {
+    const stockList = sanitized
+      .map((s) => `- ${s.symbol} | ${s.name} (${s.market}, ${s.currency})`)
+      .join('\n');
+    const prompt = `Today's date is ${todayIso}.
+Search official Saudi Exchange Tadawul (saudiexchange.sa), Argaam (argaam.com), and official company IR announcements for VERIFIED upcoming cash dividend distributions (توزيع أرباح نقدية معلن) for ONLY these companies:
 
 ${stockList}
 
 Rules:
-- Only include verified official announcements where a specific cash dividendPerShare number AND eligibilityDate (تاريخ الاستحقاق / record or eligibility date in YYYY-MM-DD format) were officially announced recently or upcoming (within the last 30 days or future).
-- Never invent or estimate dividend amounts or dates. If no official cash dividend announcement is found for a company, omit it.
+- Only include verified official announcements where a specific cash dividendPerShare number AND eligibilityDate (YYYY-MM-DD) were officially announced for today or upcoming dates.
+- Never invent or estimate dividend amounts or dates. If none found, return an empty array.
 - Return ONLY a \`\`\`json block:
 {
   "announcements": [
     {
       "symbol": "2222",
       "companyName": "أرامكو السعودية",
-      "dividendPerShare": 0.48,
+      "dividendPerShare": 0.3393,
       "currency": "SAR",
       "eligibilityDate": "2026-12-15",
       "paymentDate": "2026-12-28",
-      "note": "توزيع أرباح نقدية عن الربع الثالث",
+      "note": "توزيع أرباح نقدية معلن",
       "sourceName": "تداول السعودية / أرقام"
     }
   ]
 }`;
 
-  type ParsedDividendPayload = {
-    announcements?: Array<{
-      symbol?: string;
-      companyName?: string;
-      dividendPerShare?: number | string;
-      currency?: string;
-      eligibilityDate?: string;
-      paymentDate?: string;
-      note?: string;
-      sourceName?: string;
-    }>;
-  };
+    type ParsedDividendPayload = {
+      announcements?: Array<{
+        symbol?: string;
+        companyName?: string;
+        dividendPerShare?: number | string;
+        currency?: string;
+        eligibilityDate?: string;
+        paymentDate?: string;
+        note?: string;
+        sourceName?: string;
+      }>;
+    };
 
-  let sources: Array<{ title: string; uri: string }> = [];
-  let parsed: ParsedDividendPayload | null = null;
-  const ai = getGeminiClient(env);
-
-  for (const modelName of ['gemini-2.5-flash', 'gemini-3.1-flash-lite', 'gemini-4-hydrogen']) {
     try {
+      const ai = getGeminiClient(env);
       const response = await ai.models.generateContent({
-        model: modelName,
+        model: 'gemini-2.5-flash',
         contents: prompt,
         config: {
           tools: [{ googleSearch: {} }],
         },
       });
-      sources = extractGroundedSources(response);
-      parsed = extractJsonFromText<ParsedDividendPayload>(response.text);
-      if (parsed && Array.isArray(parsed.announcements)) {
-        break;
+      for (const src of extractGroundedSources(response)) {
+        addSource(src.title, src.uri);
+      }
+      const parsed = extractJsonFromText<ParsedDividendPayload>(response.text);
+      const allowedSymbols = new Map(sanitized.map((s) => [s.symbol, s]));
+      for (const item of parsed?.announcements ?? []) {
+        const cleanSym = String(item.symbol ?? '').trim().toUpperCase().replace(/\.SR$/i, '');
+        const matched = allowedSymbols.get(cleanSym);
+        const perShare = Number(item.dividendPerShare);
+        const elig = String(item.eligibilityDate ?? '').trim().slice(0, 10);
+        if (
+          !matched ||
+          !Number.isFinite(perShare) ||
+          perShare <= 0 ||
+          !/^\d{4}-\d{2}-\d{2}$/.test(elig) ||
+          !isWithinRecentWindow(elig, todayIso, 120)
+        ) {
+          continue;
+        }
+        const pay = String(item.paymentDate ?? '').trim().slice(0, 10);
+        addEntry({
+          symbol: matched.symbol,
+          companyName: matched.name || String(item.companyName ?? matched.symbol),
+          dividendPerShare: Math.round(perShare * 10000) / 10000,
+          currency: matched.currency,
+          eligibilityDate: elig,
+          paymentDate: /^\d{4}-\d{2}-\d{2}$/.test(pay) ? pay : undefined,
+          note:
+            typeof item.note === 'string' && item.note.trim()
+              ? item.note.trim().slice(0, 200)
+              : undefined,
+          sourceName:
+            typeof item.sourceName === 'string' && item.sourceName.trim()
+              ? item.sourceName.trim().slice(0, 80)
+              : SAUDI_EXCHANGE_SOURCE_NAME,
+          status: classifyDividendStatus(elig, todayIso),
+        });
       }
     } catch {
-      // Try next fallback model
+      // Live Tadawul & Yahoo feeds already populated verified announcements above
     }
   }
 
-  const allowedSymbols = new Map(sanitized.map((s) => [s.symbol, s]));
-  const announcements = (parsed?.announcements ?? [])
-    .map((item) => {
-      const cleanSym = String(item.symbol ?? '').trim().toUpperCase().replace(/\.SR$/i, '');
-      const matched = allowedSymbols.get(cleanSym);
-      const perShare = Number(item.dividendPerShare);
-      const elig = String(item.eligibilityDate ?? '').trim().slice(0, 10);
-      if (!matched || !Number.isFinite(perShare) || perShare <= 0 || !/^\d{4}-\d{2}-\d{2}$/.test(elig)) {
-        return null;
-      }
-      const pay = String(item.paymentDate ?? '').trim().slice(0, 10);
-      return {
-        symbol: matched.symbol,
-        companyName: matched.name || String(item.companyName ?? matched.symbol),
-        dividendPerShare: Math.round(perShare * 10000) / 10000,
-        currency: matched.currency,
-        eligibilityDate: elig,
-        paymentDate: /^\d{4}-\d{2}-\d{2}$/.test(pay) ? pay : undefined,
-        note: typeof item.note === 'string' && item.note.trim() ? item.note.trim().slice(0, 200) : undefined,
-        sourceName: typeof item.sourceName === 'string' ? item.sourceName.trim().slice(0, 80) : 'تداول السعودية',
-      };
-    })
-    .filter((item): item is NonNullable<typeof item> => item !== null);
+  // Sort: upcoming & due_today first (soonest eligibility first), then recent (newest first)
+  const announcements = Array.from(dedupedMap.values()).sort((a, b) => {
+    const aUpcoming = a.eligibilityDate >= todayIso;
+    const bUpcoming = b.eligibilityDate >= todayIso;
+    if (aUpcoming && !bUpcoming) return -1;
+    if (!aUpcoming && bUpcoming) return 1;
+    if (aUpcoming && bUpcoming) return a.eligibilityDate.localeCompare(b.eligibilityDate);
+    return b.eligibilityDate.localeCompare(a.eligibilityDate);
+  });
 
   return jsonResponse({
     announcements,
-    sources,
+    sources: sources.slice(0, 6),
     fetchedAt: new Date().toISOString(),
   });
 }

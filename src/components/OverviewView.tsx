@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import {
   ArrowDownLeft,
   CalendarClock,
+  Check,
   ExternalLink,
   FileSpreadsheet,
   FileText,
@@ -12,9 +13,11 @@ import {
   Sparkles,
   Trash2,
   TrendingUp,
+  X,
 } from 'lucide-react';
 import type {
   DividendAnnouncement,
+  FetchedDividendAnnouncement,
   GroundedSource,
   HoldingPosition,
   PortfolioSummary,
@@ -37,11 +40,17 @@ interface OverviewViewProps {
   assets: StockAsset[];
   transactions: PortfolioTransaction[];
   pendingAnnouncements: DividendAnnouncement[];
+  detectedRecentDividends: FetchedDividendAnnouncement[];
+  isCheckingDividends: boolean;
   isRefreshingPrices: boolean;
   lastSyncedAt: string | null;
   priceSources: GroundedSource[];
   syncError: string | null;
   onRefreshPrices: () => void;
+  onCheckLiveDividends: () => void;
+  onAcceptDetectedDividend: (item: FetchedDividendAnnouncement) => void;
+  onAcceptAllDetectedDividends: () => void;
+  onDismissDetectedDividend: (item: FetchedDividendAnnouncement) => void;
   onOpenModal: (opts?: {
     type?: TransactionType;
     symbol?: string;
@@ -64,11 +73,17 @@ export function OverviewView({
   assets,
   transactions,
   pendingAnnouncements,
+  detectedRecentDividends,
+  isCheckingDividends,
   isRefreshingPrices,
   lastSyncedAt,
   priceSources,
   syncError,
   onRefreshPrices,
+  onCheckLiveDividends,
+  onAcceptDetectedDividend,
+  onAcceptAllDetectedDividends,
+  onDismissDetectedDividend,
   onOpenModal,
   onOpenProfitModal,
   onDeleteAnnouncement,
@@ -106,6 +121,37 @@ export function OverviewView({
     }
     return total;
   }, [announcedBySymbol]);
+
+  const detectedRecentWithPayouts = useMemo(() => {
+    return detectedRecentDividends
+      .map((item) => {
+        const calc = calculateAnnouncementPayoutSar(
+          {
+            symbol: item.symbol,
+            dividendPerShare: item.dividendPerShare,
+            currency: item.currency,
+            eligibilityDate: item.eligibilityDate,
+          },
+          transactions,
+          assets
+        );
+        const matchedAsset = assets.find(
+          (a) => canonicalSymbolKey(a.symbol) === canonicalSymbolKey(item.symbol)
+        );
+        return {
+          item,
+          payoutSar: calc.payoutSar,
+          eligibleShares: calc.eligibleShares,
+          displayName: matchedAsset?.name ?? item.companyName ?? stripTadawulSuffix(item.symbol),
+        };
+      })
+      .filter((row) => row.payoutSar > 0);
+  }, [detectedRecentDividends, transactions, assets]);
+
+  const totalDetectedRecentSar = useMemo(
+    () => detectedRecentWithPayouts.reduce((sum, row) => round2(sum + row.payoutSar), 0),
+    [detectedRecentWithPayouts]
+  );
 
   const filteredHoldings = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -314,16 +360,29 @@ export function OverviewView({
             className="flex flex-col justify-between gap-3.5 rounded-2xl border border-emerald-900/15 bg-emerald-50/40 p-4 sm:p-5 lg:col-span-5"
           >
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-sm font-bold text-emerald-950">الأرباح</p>
-                {totalPendingAnnouncedSar > 0 && (
-                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#0F5132]">
-                    <CalendarClock className="h-3.5 w-3.5" />
-                    <span>
-                      معلن <Money value={totalPendingAnnouncedSar} showPlus />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <p className="text-sm font-bold text-emerald-950">الأرباح</p>
+                  {totalPendingAnnouncedSar > 0 && (
+                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#0F5132]">
+                      <CalendarClock className="h-3.5 w-3.5" />
+                      <span>
+                        معلن <Money value={totalPendingAnnouncedSar} showPlus />
+                      </span>
                     </span>
-                  </span>
-                )}
+                  )}
+                </div>
+                <button
+                  type="button"
+                  data-testid="check-live-dividends-btn"
+                  onClick={onCheckLiveDividends}
+                  disabled={isCheckingDividends || summary.holdings.length === 0}
+                  aria-label="فحص التوزيعات الرسمية من تداول الآن"
+                  className="inline-flex min-h-[28px] items-center gap-1 rounded-lg border border-emerald-900/15 bg-white/80 px-2 py-1 text-[11px] font-semibold text-emerald-900 transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
+                >
+                  <RefreshCw className={`h-3 w-3 ${isCheckingDividends ? 'animate-spin' : ''}`} />
+                  <span>{isCheckingDividends ? 'جاري الفحص...' : 'فحص التوزيعات'}</span>
+                </button>
               </div>
 
               <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -336,20 +395,38 @@ export function OverviewView({
                     unitClassName="text-sm sm:text-base font-sans font-medium text-emerald-900/70"
                   />
                 </p>
+                {summary.totalDividendsReceivedSar > 0 &&
+                  summary.totalDividendsReceivedSar !== summary.availableProfitPoolSar && (
+                    <span className="text-xs text-slate-600">
+                      إجمالي المستلم{' '}
+                      <Money
+                        value={summary.totalDividendsReceivedSar}
+                        className="font-semibold text-slate-800"
+                      />
+                    </span>
+                  )}
                 {summary.totalProfitsWithdrawnSar > 0 && (
                   <span className="text-xs text-slate-600">
-                    تم سحب <Money value={summary.totalProfitsWithdrawnSar} className="font-semibold text-slate-800" />
+                    تم سحب{' '}
+                    <Money
+                      value={summary.totalProfitsWithdrawnSar}
+                      className="font-semibold text-slate-800"
+                    />
                   </span>
                 )}
               </div>
 
               <p className="text-[11px] leading-relaxed text-emerald-950/75">
-                تُضاف التوزيعات المعلنة تلقائياً يوم الاستحقاق، ويُخصم منها تلقائياً عند شراء أسهم مجانية أو سحب الأرباح.
+                تُرصَد التوزيعات الرسمية تلقائياً وتُضاف يوم الاستحقاق، ويُخصم منها عند شراء أسهم
+                مجانية أو سحب الأرباح.
               </p>
 
               {pendingAnnouncements.length > 0 && (
-                <div className="mt-2 space-y-1.5 border-t border-emerald-900/10 pt-2">
-                  {pendingAnnouncements.slice(0, 3).map((ann) => {
+                <div
+                  data-testid="pending-announced-dividends"
+                  className="mt-2 space-y-1.5 border-t border-emerald-900/10 pt-2"
+                >
+                  {pendingAnnouncements.slice(0, 4).map((ann) => {
                     const calc = calculateAnnouncementPayoutSar(ann, transactions, assets);
                     const matchedAsset = assets.find(
                       (a) => canonicalSymbolKey(a.symbol) === canonicalSymbolKey(ann.symbol)
@@ -357,7 +434,7 @@ export function OverviewView({
                     return (
                       <div
                         key={ann.id}
-                        className="flex items-center justify-between gap-2 rounded-lg bg-white/80 px-2.5 py-1.5 text-[11px]"
+                        className="flex items-center justify-between gap-2 rounded-lg bg-white/85 px-2.5 py-1.5 text-[11px]"
                       >
                         <div className="min-w-0 text-slate-700">
                           <div className="truncate font-semibold text-slate-900">
@@ -371,7 +448,11 @@ export function OverviewView({
                           </div>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
-                          <Money value={calc.payoutSar} showPlus className="font-bold text-[#0F5132]" />
+                          <Money
+                            value={calc.payoutSar}
+                            showPlus
+                            className="font-bold text-[#0F5132]"
+                          />
                           <button
                             type="button"
                             onClick={() => onDeleteAnnouncement(ann.id)}
@@ -384,6 +465,86 @@ export function OverviewView({
                       </div>
                     );
                   })}
+                </div>
+              )}
+
+              {detectedRecentWithPayouts.length > 0 && (
+                <div
+                  data-testid="detected-recent-dividends"
+                  className="mt-2 space-y-1.5 border-t border-emerald-900/15 pt-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-emerald-950">
+                      توزيعات رسمية مرصودة ({' '}
+                      <Money
+                        value={totalDetectedRecentSar}
+                        showPlus
+                        className="text-[#0F5132]"
+                      />{' '}
+                      )
+                    </span>
+                    {detectedRecentWithPayouts.length > 1 && (
+                      <button
+                        type="button"
+                        data-testid="accept-all-detected-dividends-btn"
+                        onClick={onAcceptAllDetectedDividends}
+                        className="inline-flex min-h-[26px] items-center gap-1 rounded-md bg-[#0F5132] px-2 py-0.5 text-[10px] font-bold text-white transition-colors hover:bg-[#0B3D26] whitespace-nowrap"
+                      >
+                        <Check className="h-3 w-3" />
+                        <span>إضافة الكل</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="max-h-36 space-y-1 overflow-y-auto pl-0.5">
+                    {detectedRecentWithPayouts.slice(0, 5).map((row) => (
+                      <div
+                        key={`${row.item.symbol}-${row.item.eligibilityDate}-${row.item.dividendPerShare}`}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-emerald-900/10 bg-white px-2.5 py-1.5 text-[11px]"
+                      >
+                        <div className="min-w-0 text-slate-700">
+                          <div className="truncate font-semibold text-slate-900">
+                            {row.displayName}
+                          </div>
+                          <div className="text-[10px] text-slate-600">
+                            استحقاق{' '}
+                            <span className="font-mono font-medium text-slate-900 num-ltr inline-block">
+                              {row.item.eligibilityDate}
+                            </span>
+                            {' · '}
+                            <span className="font-mono num-ltr inline-block">
+                              {row.item.dividendPerShare}
+                            </span>{' '}
+                            {row.item.currency === 'USD' ? '$' : 'ر.س'}/سهم
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <Money
+                            value={row.payoutSar}
+                            showPlus
+                            className="font-bold text-[#0F5132]"
+                          />
+                          <button
+                            type="button"
+                            data-testid="accept-detected-dividend-btn"
+                            onClick={() => onAcceptDetectedDividend(row.item)}
+                            aria-label={`إضافة توزيع ${row.displayName} بقيمة ${row.payoutSar} ريال`}
+                            className="inline-flex min-h-[26px] items-center rounded-md bg-emerald-50 border border-emerald-900/20 px-2 py-0.5 text-[10px] font-bold text-[#0F5132] transition-colors hover:bg-[#0F5132] hover:text-white whitespace-nowrap"
+                          >
+                            إضافة
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDismissDetectedDividend(row.item)}
+                            aria-label={`تجاهل توزيع ${row.displayName}`}
+                            className="inline-flex h-6 w-6 items-center justify-center rounded text-slate-400 hover:bg-stone-100 hover:text-slate-700"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>

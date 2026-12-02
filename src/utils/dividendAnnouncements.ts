@@ -1,12 +1,14 @@
 import type {
   CurrencyCode,
   DividendAnnouncement,
+  FetchedDividendAnnouncement,
   PortfolioTransaction,
   StockAsset,
 } from '../types/portfolio';
 import {
   canonicalSymbolKey,
   formatShares,
+  normalizeArabicDigits,
   round2,
   round4,
   stripTadawulSuffix,
@@ -17,6 +19,22 @@ export const PROFIT_WITHDRAWAL_SYMBOL = 'PROFIT-WITHDRAWAL';
 export const ANNOUNCED_DIVIDEND_PREFIX = 'ANNOUNCED:';
 
 /**
+ * Parses a numeric input that may contain Arabic-Indic digits (٠-٩) or Arabic/European decimal separators.
+ */
+export function parseArabicNumber(raw: string | number): number {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? raw : 0;
+  }
+  const normalized = normalizeArabicDigits(String(raw ?? ''))
+    .trim()
+    .replace(/٫/g, '.')
+    .replace(/,/g, '.')
+    .replace(/[^\d.-]/g, '');
+  const parsed = Number(normalized);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+/**
  * Returns today's date in the user's local timezone formatted as YYYY-MM-DD.
  */
 export function getLocalTodayIso(now: Date = new Date()): string {
@@ -24,6 +42,20 @@ export function getLocalTodayIso(now: Date = new Date()): string {
   const month = String(now.getMonth() + 1).padStart(2, '0');
   const day = String(now.getDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
+}
+
+/**
+ * Canonical deduplication key for an announced or detected dividend event (`SYMBOL|YYYY-MM-DD|RATE_BASIS`).
+ */
+export function buildAnnouncementDedupeKey(
+  symbol: string,
+  eligibilityDate: string,
+  dividendPerShare: number
+): string {
+  const safeSym = canonicalSymbolKey(symbol) || 'STK';
+  const safeDate = String(eligibilityDate ?? '').trim().slice(0, 10);
+  const rateBasis = Math.round(Math.max(0, dividendPerShare) * 10000);
+  return `${safeSym}|${safeDate}|${rateBasis}`;
 }
 
 /**
@@ -122,6 +154,131 @@ export function calculateAnnouncementPayoutSar(
     currency,
     resolvedSymbol,
   };
+}
+
+function daysBetweenIso(isoA: string, isoB: string): number {
+  const msA = Date.parse(`${isoA.slice(0, 10)}T00:00:00Z`);
+  const msB = Date.parse(`${isoB.slice(0, 10)}T00:00:00Z`);
+  if (!Number.isFinite(msA) || !Number.isFinite(msB)) return Number.POSITIVE_INFINITY;
+  return Math.abs(Math.round((msA - msB) / 86400000));
+}
+
+export interface MergeLiveAnnouncementsResult {
+  /** Official upcoming or due-today announcements not yet tracked, credited, or dismissed. */
+  newUpcomingToTrack: DividendAnnouncement[];
+  /** Official recent past distributions (< todayIso, within 120d) not yet credited in the ledger. */
+  unrecordedRecentDividends: FetchedDividendAnnouncement[];
+}
+
+/**
+ * Reconciles live fetched market dividend announcements against the user's current holdings,
+ * tracked announcements, existing dividend transactions, and dismissed keys.
+ *
+ * - Upcoming & due-today announcements (`eligibilityDate >= todayIso`) are returned in `newUpcomingToTrack`
+ *   so they calculate immediately in the Profits box and auto-credit on `يوم الاستحقاق`.
+ * - Recent past distributions (`eligibilityDate < todayIso`) are returned in `unrecordedRecentDividends`
+ *   only when the investor currently holds shares and has no recorded dividend for that symbol within ±25 days.
+ */
+export function mergeLiveFetchedAnnouncements(params: {
+  fetched: FetchedDividendAnnouncement[];
+  existingAnnouncements: DividendAnnouncement[];
+  transactions: PortfolioTransaction[];
+  assets: StockAsset[];
+  dismissedKeys?: Set<string>;
+  todayIso: string;
+}): MergeLiveAnnouncementsResult {
+  const { fetched, existingAnnouncements, transactions, assets, dismissedKeys, todayIso } = params;
+  const dismissed = dismissedKeys ?? new Set<string>();
+
+  const existingAnnKeys = new Set(
+    existingAnnouncements.map((a) =>
+      buildAnnouncementDedupeKey(a.symbol, a.eligibilityDate, a.dividendPerShare)
+    )
+  );
+  const existingAnnSymDate = new Set(
+    existingAnnouncements.map(
+      (a) => `${canonicalSymbolKey(a.symbol)}|${a.eligibilityDate.slice(0, 10)}`
+    )
+  );
+  const existingTxIds = new Set(transactions.map((tx) => tx.id));
+  const dividendTxsBySymbol = new Map<string, PortfolioTransaction[]>();
+  for (const tx of transactions) {
+    if (tx.type !== 'dividend') continue;
+    const key = canonicalSymbolKey(tx.symbol);
+    const list = dividendTxsBySymbol.get(key) ?? [];
+    list.push(tx);
+    dividendTxsBySymbol.set(key, list);
+  }
+
+  const newUpcomingToTrack: DividendAnnouncement[] = [];
+  const unrecordedRecentDividends: FetchedDividendAnnouncement[] = [];
+  const seenInBatch = new Set<string>();
+
+  for (const item of fetched) {
+    const symKey = canonicalSymbolKey(item.symbol);
+    const eligDate = String(item.eligibilityDate ?? '').trim().slice(0, 10);
+    const perShare = Math.max(0, Number(item.dividendPerShare) || 0);
+    if (!symKey || !/^\d{4}-\d{2}-\d{2}$/.test(eligDate) || perShare <= 0) continue;
+
+    const dedupeKey = buildAnnouncementDedupeKey(symKey, eligDate, perShare);
+    const symDateKey = `${symKey}|${eligDate}`;
+    if (seenInBatch.has(symDateKey) || dismissed.has(dedupeKey) || dismissed.has(symDateKey)) {
+      continue;
+    }
+    seenInBatch.add(symDateKey);
+
+    const calc = calculateAnnouncementPayoutSar(
+      {
+        symbol: item.symbol,
+        dividendPerShare: perShare,
+        currency: item.currency,
+        eligibilityDate: eligDate,
+      },
+      transactions,
+      assets
+    );
+    if (calc.eligibleShares <= 0 || calc.payoutSar <= 0) continue;
+
+    const autoTxId = buildAutoDividendTxId(calc.resolvedSymbol, eligDate, perShare);
+    if (existingTxIds.has(autoTxId)) continue;
+
+    const existingDivs = dividendTxsBySymbol.get(symKey) ?? [];
+    const hasNearbyRecordedDividend = existingDivs.some(
+      (tx) => daysBetweenIso(tx.date, eligDate) <= 25
+    );
+    if (hasNearbyRecordedDividend) continue;
+
+    if (eligDate >= todayIso) {
+      if (existingAnnKeys.has(dedupeKey) || existingAnnSymDate.has(symDateKey)) {
+        continue;
+      }
+      const safeDate = eligDate.replace(/[^0-9]/g, '').slice(0, 8);
+      const rateBasis = Math.round(perShare * 10000);
+      newUpcomingToTrack.push({
+        id: `ann_live_${symKey}_${safeDate}_${rateBasis}`,
+        symbol: calc.resolvedSymbol,
+        dividendPerShare: perShare,
+        currency: calc.currency,
+        eligibilityDate: eligDate,
+        paymentDate: item.paymentDate,
+        note: item.note || `إعلان توزيع أرباح رسمي (${item.sourceName ?? 'تداول'})`,
+        createdAt: new Date().toISOString(),
+      });
+    } else if (daysBetweenIso(todayIso, eligDate) <= 120) {
+      unrecordedRecentDividends.push({
+        ...item,
+        symbol: calc.resolvedSymbol,
+        currency: calc.currency,
+        eligibilityDate: eligDate,
+        status: 'recent',
+      });
+    }
+  }
+
+  newUpcomingToTrack.sort((a, b) => a.eligibilityDate.localeCompare(b.eligibilityDate));
+  unrecordedRecentDividends.sort((a, b) => b.eligibilityDate.localeCompare(a.eligibilityDate));
+
+  return { newUpcomingToTrack, unrecordedRecentDividends };
 }
 
 export interface ReconcileAnnouncementsResult {

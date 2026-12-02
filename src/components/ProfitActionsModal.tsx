@@ -18,6 +18,7 @@ import type {
 import {
   calculateAnnouncementPayoutSar,
   getLocalTodayIso,
+  parseArabicNumber,
 } from '../utils/dividendAnnouncements';
 import {
   canonicalSymbolKey,
@@ -110,7 +111,7 @@ export function ProfitActionsModal({
     [holdings, selectedSymbol]
   );
 
-  const perShareNum = Math.max(0, Number(dividendPerShareStr) || 0);
+  const perShareNum = Math.max(0, parseArabicNumber(dividendPerShareStr));
 
   const livePreview = useMemo(() => {
     if (!selectedHolding || perShareNum <= 0) {
@@ -132,7 +133,7 @@ export function ProfitActionsModal({
     );
   }, [selectedHolding, perShareNum, eligibilityDate, todayIso, transactions, assets]);
 
-  const withdrawAmountNum = Math.max(0, Number(withdrawAmountStr) || 0);
+  const withdrawAmountNum = Math.max(0, parseArabicNumber(withdrawAmountStr));
   const remainingAfterWithdrawSar = round2(Math.max(0, availableProfitPoolSar - withdrawAmountNum));
 
   const isDueImmediately = Boolean(eligibilityDate && eligibilityDate <= todayIso);
@@ -354,20 +355,33 @@ export function ProfitActionsModal({
                           transactions,
                           assets
                         );
+                        const isFuture = item.eligibilityDate > todayIso;
                         return (
                           <div
                             key={`${item.symbol}-${item.eligibilityDate}`}
                             className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200/80 bg-white px-3 py-2 text-xs"
                           >
                             <div className="min-w-0">
-                              <div className="font-bold text-slate-900">
-                                {item.companyName} ({stripTadawulSuffix(item.symbol)})
+                              <div className="flex flex-wrap items-center gap-1.5 font-bold text-slate-900">
+                                <span>
+                                  {item.companyName} ({stripTadawulSuffix(item.symbol)})
+                                </span>
+                                <span
+                                  className={`text-[10px] font-semibold ${
+                                    isFuture ? 'text-emerald-800' : 'text-amber-800'
+                                  }`}
+                                >
+                                  {isFuture ? '· قادم' : '· مستحق'}
+                                </span>
                               </div>
                               <div className="text-[11px] text-slate-600">
                                 <span className="font-mono num-ltr">{item.dividendPerShare}</span>{' '}
-                                {item.currency === 'USD' ? '$' : 'ر.س'}/سهم · استحقاق{' '}
+                                {item.currency === 'USD' ? '$' : 'ر.س'}/سهم ×{' '}
+                                <span className="font-mono num-ltr">{formatShares(preview.eligibleShares)}</span> ·
+                                استحقاق{' '}
                                 <span className="font-mono num-ltr">{item.eligibilityDate}</span> ·
-                                المتوقع: <Money value={preview.payoutSar} className="font-bold text-[#0F5132]" />
+                                الأرباح:{' '}
+                                <Money value={preview.payoutSar} className="font-bold text-[#0F5132]" />
                               </div>
                             </div>
                             <button
@@ -375,7 +389,7 @@ export function ProfitActionsModal({
                               onClick={() => handleAdoptTadawulMatch(item)}
                               className="shrink-0 rounded-lg bg-[#0F5132] px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-[#0B3D26]"
                             >
-                              اعتماد
+                              {isFuture ? 'اعتماد' : 'إضافة للأرباح'}
                             </button>
                           </div>
                         );
