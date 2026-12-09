@@ -38,13 +38,18 @@ import {
   SEED_PORTFOLIO,
   type PortfolioState,
 } from './data/seedPortfolio';
-import { calculatePortfolioSummary, canonicalSymbolKey } from './utils/portfolioMath';
+import {
+  calculatePortfolioSummary,
+  canonicalSymbolKey,
+  updateTransactionTotalAmount,
+} from './utils/portfolioMath';
 import {
   buildAnnouncementDedupeKey,
   getLocalTodayIso,
   mergeLiveFetchedAnnouncements,
   PROFIT_WITHDRAWAL_SYMBOL,
   reconcileDueDividendAnnouncements,
+  WALLET_DEPOSIT_SYMBOL,
 } from './utils/dividendAnnouncements';
 import {
   fetchAnnouncedDividends,
@@ -1346,6 +1351,49 @@ export default function App() {
     setDismissedDividendKeys((prev) => Array.from(new Set([...prev, dedupeKey, symDateKey])));
   };
 
+  const handleDepositCash = (payload: { amountSar: number; date: string; note: string }) => {
+    const amount = Math.max(0, payload.amountSar);
+    if (amount <= 0) return;
+    const rounded = Math.round(amount * 100) / 100;
+    const depositTx: PortfolioTransaction = {
+      id: `tx-deposit-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      date: payload.date,
+      type: 'deposit',
+      symbol: WALLET_DEPOSIT_SYMBOL,
+      totalAmountSar: rounded,
+      fundingSource: 'capital',
+      capitalFundedAmountSar: rounded,
+      note: payload.note || 'إيداع رصيد نقدي يدوي في المحفظة',
+    };
+    setPortfolio((prev) => ({
+      ...prev,
+      transactions: [...prev.transactions, depositTx],
+    }));
+    markUserMutation();
+  };
+
+  const handleUpdateTransactionTotal = (txId: string, nextTotalSar: number) => {
+    if (!Number.isFinite(nextTotalSar) || nextTotalSar < 0) return;
+    setPortfolio((prev) => {
+      let changed = false;
+      const nextTransactions = prev.transactions.map((tx) => {
+        if (tx.id !== txId) return tx;
+        if (tx.type !== 'sell' && tx.type !== 'dividend' && tx.type !== 'deposit') return tx;
+        const matchedAsset = prev.assets.find(
+          (a) => canonicalSymbolKey(a.symbol) === canonicalSymbolKey(tx.symbol)
+        );
+        changed = true;
+        return updateTransactionTotalAmount(tx, nextTotalSar, matchedAsset?.currency ?? 'SAR');
+      });
+      if (!changed) return prev;
+      return {
+        ...prev,
+        transactions: nextTransactions,
+      };
+    });
+    markUserMutation();
+  };
+
   const handleWithdrawProfits = (payload: { amountSar: number; date: string; note: string }) => {
     const amount = Math.max(0, payload.amountSar);
     if (amount <= 0) return;
@@ -1357,7 +1405,7 @@ export default function App() {
       totalAmountSar: Math.round(amount * 100) / 100,
       fundingSource: 'profits',
       profitFundedAmountSar: Math.round(amount * 100) / 100,
-      note: payload.note || 'سحب أرباح نقدية من المحفظة',
+      note: payload.note || 'سحب نقدي من المحفظة',
     };
     setPortfolio((prev) => ({
       ...prev,
@@ -1759,6 +1807,7 @@ export default function App() {
                   setProfitModalState({ open: true, mode, symbol })
                 }
                 onDeleteAnnouncement={handleDeleteDividendAnnouncement}
+                onUpdateTransactionTotal={handleUpdateTransactionTotal}
                 onLoadExample10050={handleLoadExample10050}
                 onOpenAdvisor={() => setActiveTab('advisor')}
                 onOpenStatementImport={() => setIsStatementModalOpen(true)}
@@ -1809,6 +1858,7 @@ export default function App() {
                 assets={portfolio.assets}
                 summary={summary}
                 onDeleteTransaction={handleDeleteTransaction}
+                onUpdateTransactionTotal={handleUpdateTransactionTotal}
                 onOpenModal={handleOpenModal}
                 onOpenStatementImport={() => setIsStatementModalOpen(true)}
                 onOpenDeleteData={() => setIsDeleteDataModalOpen(true)}
@@ -1861,7 +1911,7 @@ export default function App() {
         onSubmit={handleAddTransaction}
       />
 
-      {/* Announced Dividends & Profit Withdrawal Modal */}
+      {/* Wallet Deposit, Announced Dividends & Withdrawal Modal */}
       <ProfitActionsModal
         isOpen={profitModalState.open}
         initialMode={profitModalState.mode}
@@ -1869,9 +1919,10 @@ export default function App() {
         holdings={summary.holdings}
         assets={portfolio.assets}
         transactions={portfolio.transactions}
-        availableProfitPoolSar={summary.availableProfitPoolSar}
+        walletBalanceSar={summary.walletBalanceSar}
         pendingAnnouncements={dividendAnnouncements}
         onClose={() => setProfitModalState((prev) => ({ ...prev, open: false }))}
+        onDepositCash={handleDepositCash}
         onAddAnnouncement={handleAddDividendAnnouncement}
         onDeleteAnnouncement={handleDeleteDividendAnnouncement}
         onWithdrawProfits={handleWithdrawProfits}

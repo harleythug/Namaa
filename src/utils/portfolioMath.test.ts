@@ -7,6 +7,7 @@ import {
   extractAutoLookupCode,
   projectDividendSnowball,
   stripTadawulSuffix,
+  updateTransactionTotalAmount,
 } from './portfolioMath';
 import type { PortfolioTransaction, StockAsset } from '../types/portfolio';
 
@@ -370,5 +371,149 @@ test('stripTadawulSuffix removes .SR case-insensitively and merges legacy 2222.S
   assert.equal(aramco.totalShares, 150);
   assert.equal(aramco.outOfPocketCostSar, 3950);
 });
+
+test('walletBalanceSar aggregates manual deposits, automatic sale proceeds, and dividends while excluding deposits from netGainSar', () => {
+  const assets: StockAsset[] = [
+    {
+      symbol: '2222',
+      name: 'أرامكو السعودية',
+      sector: 'الطاقة',
+      market: 'TADAWUL',
+      currency: 'SAR',
+      currentPrice: 28,
+      changePercent: 0,
+      dividendYieldPercent: 5.03,
+    },
+  ];
+
+  const txs: PortfolioTransaction[] = [
+    {
+      id: 'buy-1',
+      date: '2026-01-01',
+      type: 'buy',
+      symbol: '2222',
+      shares: 100,
+      pricePerShare: 26,
+      totalAmountSar: 2600,
+      fundingSource: 'capital',
+      capitalFundedAmountSar: 2600,
+      profitFundedAmountSar: 0,
+    },
+    {
+      id: 'dep-1',
+      date: '2026-02-01',
+      type: 'deposit',
+      symbol: 'WALLET-DEPOSIT',
+      totalAmountSar: 5000,
+      fundingSource: 'capital',
+      capitalFundedAmountSar: 5000,
+    },
+    {
+      id: 'div-1',
+      date: '2026-03-01',
+      type: 'dividend',
+      symbol: '2222',
+      totalAmountSar: 300,
+    },
+    {
+      id: 'sell-1',
+      date: '2026-04-01',
+      type: 'sell',
+      symbol: '2222',
+      shares: 50,
+      pricePerShare: 28,
+      totalAmountSar: 1400,
+    },
+    {
+      id: 'wd-1',
+      date: '2026-04-05',
+      type: 'withdrawal',
+      symbol: 'PROFIT-WITHDRAWAL',
+      totalAmountSar: 200,
+    },
+  ];
+
+  const summary = calculatePortfolioSummary(assets, txs);
+  assert.equal(summary.totalCashDepositedSar, 5000);
+  assert.equal(summary.totalSaleProceedsSar, 1400);
+  assert.equal(summary.totalDividendsReceivedSar, 300);
+  assert.equal(summary.totalProfitsWithdrawnSar, 200);
+  // Wallet balance = 5000 (deposit) + 1400 (sell) + 300 (dividend) - 200 (withdrawal) = 6500
+  assert.equal(summary.walletBalanceSar, 6500);
+  // Remaining 50 shares * 28 = 1400 market value; remaining cost = 1300; realized gain = 1400 - 1300 = 100; div = 300
+  // Net gain should NOT include the 5000 cash deposit! (1400 + 200 avail profits + 200 withdrawn - 1300 = 500)
+  assert.equal(summary.netGainSar, 500);
+});
+
+test('updateTransactionTotalAmount edits sell, dividend, and deposit totals accurately and recalculates walletBalanceSar', () => {
+  const assets: StockAsset[] = [
+    {
+      symbol: '1120',
+      name: 'مصرف الراجحي',
+      sector: 'المصارف',
+      market: 'TADAWUL',
+      currency: 'SAR',
+      currentPrice: 90,
+      changePercent: 0,
+      dividendYieldPercent: 3.1,
+    },
+  ];
+
+  const initialTxs: PortfolioTransaction[] = [
+    {
+      id: 'buy-1',
+      date: '2026-01-01',
+      type: 'buy',
+      symbol: '1120',
+      shares: 100,
+      pricePerShare: 80,
+      totalAmountSar: 8000,
+      fundingSource: 'capital',
+    },
+    {
+      id: 'dep-1',
+      date: '2026-02-01',
+      type: 'deposit',
+      symbol: 'WALLET-DEPOSIT',
+      totalAmountSar: 1000,
+    },
+    {
+      id: 'div-1',
+      date: '2026-03-01',
+      type: 'dividend',
+      symbol: '1120',
+      shares: 100,
+      pricePerShare: 1.5,
+      totalAmountSar: 150,
+    },
+    {
+      id: 'sell-1',
+      date: '2026-04-01',
+      type: 'sell',
+      symbol: '1120',
+      shares: 20,
+      pricePerShare: 90,
+      totalAmountSar: 1800,
+    },
+  ];
+
+  const editedTxs = initialTxs.map((tx) => {
+    if (tx.id === 'dep-1') return updateTransactionTotalAmount(tx, 1500, 'SAR');
+    if (tx.id === 'div-1') return updateTransactionTotalAmount(tx, 200, 'SAR');
+    if (tx.id === 'sell-1') return updateTransactionTotalAmount(tx, 1900, 'SAR');
+    return tx;
+  });
+
+  const editedSell = editedTxs.find((t) => t.id === 'sell-1')!;
+  assert.equal(editedSell.totalAmountSar, 1900);
+  assert.equal(editedSell.pricePerShare, 95);
+
+  const summary = calculatePortfolioSummary(assets, editedTxs);
+  assert.equal(summary.totalCashDepositedSar, 1500);
+  assert.equal(summary.totalDividendsReceivedSar, 200);
+  assert.equal(summary.totalSaleProceedsSar, 1900);
+  assert.equal(summary.walletBalanceSar, 3600);
+});
+
 
 

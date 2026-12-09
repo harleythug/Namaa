@@ -16,6 +16,7 @@ import {
 } from './portfolioMath';
 
 export const PROFIT_WITHDRAWAL_SYMBOL = 'PROFIT-WITHDRAWAL';
+export const WALLET_DEPOSIT_SYMBOL = 'WALLET-DEPOSIT';
 export const ANNOUNCED_DIVIDEND_PREFIX = 'ANNOUNCED:';
 
 /**

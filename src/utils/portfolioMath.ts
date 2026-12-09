@@ -206,6 +206,8 @@ export function calculatePortfolioSummary(
   const orderedTx = [...transactions].sort((a, b) => a.date.localeCompare(b.date));
 
   let totalDividendsReceivedSar = 0;
+  let totalCashDepositedSar = 0;
+  let totalSaleProceedsSar = 0;
   let totalRealizedGainsSar = 0;
   let totalProfitsReinvestedSar = 0;
   let totalProfitsWithdrawnSar = 0;
@@ -214,6 +216,12 @@ export function calculatePortfolioSummary(
     if (tx.type === 'withdrawal') {
       const amount = Math.max(0, tx.totalAmountSar);
       totalProfitsWithdrawnSar = round2(totalProfitsWithdrawnSar + amount);
+      continue;
+    }
+
+    if (tx.type === 'deposit') {
+      const amount = Math.max(0, tx.totalAmountSar);
+      totalCashDepositedSar = round2(totalCashDepositedSar + amount);
       continue;
     }
 
@@ -283,6 +291,7 @@ export function calculatePortfolioSummary(
         Math.max(0, acc.profitReinvestedCostSar - profitBasisReduced)
       );
 
+      totalSaleProceedsSar = round2(totalSaleProceedsSar + proceedsSar);
       totalRealizedGainsSar = round2(totalRealizedGainsSar + realizedGain);
       continue;
     }
@@ -396,7 +405,14 @@ export function calculatePortfolioSummary(
     Math.max(0, totalProfitPoolInflow - totalProfitsReinvestedSar - totalProfitsWithdrawnSar)
   );
 
-  const netWealthValueSar = round2(totalMarketValueSar + availableProfitPoolSar);
+  const totalWalletInflowSar = round2(
+    totalCashDepositedSar + totalSaleProceedsSar + totalDividendsReceivedSar
+  );
+  const walletBalanceSar = round2(
+    Math.max(0, totalWalletInflowSar - totalProfitsReinvestedSar - totalProfitsWithdrawnSar)
+  );
+
+  const netWealthValueSar = round2(totalMarketValueSar + walletBalanceSar);
   const netGainSar = round2(
     totalMarketValueSar + availableProfitPoolSar + totalProfitsWithdrawnSar - totalOutOfPocketCostSar
   );
@@ -419,16 +435,63 @@ export function calculatePortfolioSummary(
     totalFreeSharesMarketValueSar,
     totalCapitalSharesMarketValueSar,
     totalDividendsReceivedSar,
+    totalCashDepositedSar,
+    totalSaleProceedsSar,
     totalRealizedGainsSar,
     totalProfitsReinvestedSar,
     totalProfitsWithdrawnSar,
     availableProfitPoolSar,
+    walletBalanceSar,
     netWealthValueSar,
     netGainSar,
     netGainPercent,
     freePortfolioPercent,
     estimatedAnnualDividendSar,
   };
+}
+
+/**
+ * Updates the total SAR amount of a sell, dividend, or deposit transaction while keeping
+ * per-share price or capital-funded fields consistent.
+ */
+export function updateTransactionTotalAmount(
+  tx: PortfolioTransaction,
+  nextTotalSar: number,
+  assetCurrency: CurrencyCode = 'SAR'
+): PortfolioTransaction {
+  const safeTotal = round2(Math.max(0, Number.isFinite(nextTotalSar) ? nextTotalSar : 0));
+  if (tx.type === 'deposit') {
+    return {
+      ...tx,
+      totalAmountSar: safeTotal,
+      capitalFundedAmountSar: safeTotal,
+    };
+  }
+  if (tx.type === 'sell') {
+    const shares = tx.shares ?? 0;
+    const nextPricePerShare =
+      shares > 0
+        ? round4(assetCurrency === 'USD' ? safeTotal / USD_TO_SAR / shares : safeTotal / shares)
+        : tx.pricePerShare;
+    return {
+      ...tx,
+      totalAmountSar: safeTotal,
+      pricePerShare: nextPricePerShare,
+    };
+  }
+  if (tx.type === 'dividend') {
+    const shares = tx.shares ?? 0;
+    const nextPricePerShare =
+      shares > 0
+        ? round4(assetCurrency === 'USD' ? safeTotal / USD_TO_SAR / shares : safeTotal / shares)
+        : tx.pricePerShare;
+    return {
+      ...tx,
+      totalAmountSar: safeTotal,
+      pricePerShare: nextPricePerShare,
+    };
+  }
+  return tx;
 }
 
 export interface SnowballProjectionPoint {

@@ -31,6 +31,7 @@ import {
   decodeAnnouncementFromTxDoc,
   encodeAnnouncementAsTxRecord,
   PROFIT_WITHDRAWAL_SYMBOL,
+  WALLET_DEPOSIT_SYMBOL,
 } from '../utils/dividendAnnouncements';
 
 export interface CloudPortfolioPayload {
@@ -162,10 +163,14 @@ function buildTransactionPayload(
   includeCreatedAt: boolean
 ): Record<string, unknown> {
   const isWithdrawal = tx.type === 'withdrawal';
+  const isDeposit = tx.type === 'deposit';
   const allowedTypes = new Set(['buy', 'dividend', 'sell', 'bonus', 'split']);
-  const wireType = isWithdrawal ? 'dividend' : allowedTypes.has(tx.type) ? tx.type : 'buy';
+  const wireType =
+    isWithdrawal || isDeposit ? 'dividend' : allowedTypes.has(tx.type) ? tx.type : 'buy';
   const wireSymbol = isWithdrawal
     ? PROFIT_WITHDRAWAL_SYMBOL
+    : isDeposit
+    ? WALLET_DEPOSIT_SYMBOL
     : tx.symbol.trim().toUpperCase().slice(0, 32);
   const safeTotal =
     Number.isFinite(tx.totalAmountSar) && tx.totalAmountSar >= 0 ? tx.totalAmountSar : 0;
@@ -194,6 +199,9 @@ function buildTransactionPayload(
   if (isWithdrawal) {
     payload.fundingSource = 'profits';
     payload.profitFundedAmountSar = safeTotal;
+  } else if (isDeposit) {
+    payload.fundingSource = 'capital';
+    payload.capitalFundedAmountSar = safeTotal;
   } else {
     if (tx.fundingSource === 'capital' || tx.fundingSource === 'profits' || tx.fundingSource === 'mixed') {
       payload.fundingSource = tx.fundingSource;
@@ -355,7 +363,15 @@ export async function loadCloudPortfolio(
     };
   });
 
-  const allowedTxTypes = new Set(['buy', 'dividend', 'sell', 'bonus', 'split', 'withdrawal']);
+  const allowedTxTypes = new Set([
+    'buy',
+    'dividend',
+    'sell',
+    'bonus',
+    'split',
+    'withdrawal',
+    'deposit',
+  ]);
   const transactions: PortfolioTransaction[] = [];
   const dividendAnnouncements: DividendAnnouncement[] = [];
 
@@ -368,8 +384,14 @@ export async function loadCloudPortfolio(
     }
 
     const rawSymbol = String(data.symbol ?? '');
-    const isWithdrawalDoc = rawSymbol.toUpperCase() === PROFIT_WITHDRAWAL_SYMBOL;
-    const rawType = isWithdrawalDoc ? 'withdrawal' : String(data.type ?? 'buy');
+    const upperSym = rawSymbol.toUpperCase();
+    const isWithdrawalDoc = upperSym === PROFIT_WITHDRAWAL_SYMBOL;
+    const isDepositDoc = upperSym === WALLET_DEPOSIT_SYMBOL;
+    const rawType = isWithdrawalDoc
+      ? 'withdrawal'
+      : isDepositDoc
+      ? 'deposit'
+      : String(data.type ?? 'buy');
 
     transactions.push({
       id: d.id,

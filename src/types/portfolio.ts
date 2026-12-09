@@ -1,7 +1,14 @@
 export type MarketType = 'TADAWUL' | 'US';
 export type CurrencyCode = 'SAR' | 'USD';
 export type FundingSource = 'capital' | 'profits' | 'mixed';
-export type TransactionType = 'buy' | 'dividend' | 'sell' | 'bonus' | 'split' | 'withdrawal';
+export type TransactionType =
+  | 'buy'
+  | 'dividend'
+  | 'sell'
+  | 'bonus'
+  | 'split'
+  | 'withdrawal'
+  | 'deposit';
 
 export type ZakatStatus = 'company_pays' | 'investor_pays' | 'unknown';
 export type ZakatBasis = 'zakatable_pool_25' | 'full_market_value';
@@ -118,10 +125,13 @@ export interface PortfolioSummary {
   totalFreeSharesMarketValueSar: number;
   totalCapitalSharesMarketValueSar: number;
   totalDividendsReceivedSar: number;
+  totalCashDepositedSar: number;
+  totalSaleProceedsSar: number;
   totalRealizedGainsSar: number;
   totalProfitsReinvestedSar: number;
   totalProfitsWithdrawnSar: number;
   availableProfitPoolSar: number;
+  walletBalanceSar: number;
   netWealthValueSar: number;
   netGainSar: number;
   netGainPercent: number;

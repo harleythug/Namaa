@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   ArrowDownLeft,
+  ArrowUpRight,
   CalendarClock,
   CheckCircle2,
   Loader2,
@@ -29,7 +30,7 @@ import {
 import { fetchAnnouncedDividends } from '../services/api';
 import { Money } from './Formatters';
 
-export type ProfitModalMode = 'announce' | 'withdraw';
+export type ProfitModalMode = 'deposit' | 'announce' | 'withdraw';
 
 interface ProfitActionsModalProps {
   isOpen: boolean;
@@ -38,9 +39,10 @@ interface ProfitActionsModalProps {
   holdings: HoldingPosition[];
   assets: StockAsset[];
   transactions: PortfolioTransaction[];
-  availableProfitPoolSar: number;
+  walletBalanceSar: number;
   pendingAnnouncements: DividendAnnouncement[];
   onClose: () => void;
+  onDepositCash: (payload: { amountSar: number; date: string; note: string }) => void;
   onAddAnnouncement: (announcement: Omit<DividendAnnouncement, 'id' | 'createdAt'>) => void;
   onDeleteAnnouncement: (id: string) => void;
   onWithdrawProfits: (payload: { amountSar: number; date: string; note: string }) => void;
@@ -53,9 +55,10 @@ export function ProfitActionsModal({
   holdings,
   assets,
   transactions,
-  availableProfitPoolSar,
+  walletBalanceSar,
   pendingAnnouncements,
   onClose,
+  onDepositCash,
   onAddAnnouncement,
   onDeleteAnnouncement,
   onWithdrawProfits,
@@ -74,7 +77,12 @@ export function ProfitActionsModal({
   const [tadawulCheckDone, setTadawulCheckDone] = useState(false);
   const [tadawulError, setTadawulError] = useState<string | null>(null);
 
-  // Withdraw Profits state
+  // Manual Cash Deposit state
+  const [depositAmountStr, setDepositAmountStr] = useState('');
+  const [depositDate, setDepositDate] = useState(() => getLocalTodayIso());
+  const [depositNote, setDepositNote] = useState('');
+
+  // Withdraw state
   const [withdrawAmountStr, setWithdrawAmountStr] = useState('');
   const [withdrawDate, setWithdrawDate] = useState(() => getLocalTodayIso());
   const [withdrawNote, setWithdrawNote] = useState('');
@@ -98,6 +106,10 @@ export function ProfitActionsModal({
     setDividendPerShareStr('');
     setEligibilityDate(getLocalTodayIso());
     setAnnouncementNote('');
+
+    setDepositAmountStr('');
+    setDepositDate(getLocalTodayIso());
+    setDepositNote('');
 
     setWithdrawAmountStr('');
     setWithdrawDate(getLocalTodayIso());
@@ -133,8 +145,11 @@ export function ProfitActionsModal({
     );
   }, [selectedHolding, perShareNum, eligibilityDate, todayIso, transactions, assets]);
 
+  const depositAmountNum = Math.max(0, parseArabicNumber(depositAmountStr));
+  const balanceAfterDepositSar = round2(walletBalanceSar + depositAmountNum);
+
   const withdrawAmountNum = Math.max(0, parseArabicNumber(withdrawAmountStr));
-  const remainingAfterWithdrawSar = round2(Math.max(0, availableProfitPoolSar - withdrawAmountNum));
+  const remainingAfterWithdrawSar = round2(Math.max(0, walletBalanceSar - withdrawAmountNum));
 
   const isDueImmediately = Boolean(eligibilityDate && eligibilityDate <= todayIso);
 
@@ -208,29 +223,46 @@ export function ProfitActionsModal({
     onClose();
   };
 
+  const handleDepositSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+
+    if (!Number.isFinite(depositAmountNum) || depositAmountNum <= 0) {
+      setFormError('يرجى إدخال مبلغ إيداع صالح أكبر من الصفر.');
+      return;
+    }
+
+    onDepositCash({
+      amountSar: round2(depositAmountNum),
+      date: depositDate || todayIso,
+      note: depositNote.trim() || 'إيداع رصيد نقدي يدوي في المحفظة',
+    });
+    onClose();
+  };
+
   const handleWithdrawSubmit = (e: FormEvent) => {
     e.preventDefault();
     setFormError(null);
 
-    if (availableProfitPoolSar <= 0) {
-      setFormError('لا يوجد رصيد أرباح متاح للسحب حالياً.');
+    if (walletBalanceSar <= 0) {
+      setFormError('لا يوجد رصيد متاح للسحب في المحفظة حالياً.');
       return;
     }
     if (!Number.isFinite(withdrawAmountNum) || withdrawAmountNum <= 0) {
       setFormError('يرجى إدخال مبلغ سحب صالح أكبر من الصفر.');
       return;
     }
-    if (withdrawAmountNum > availableProfitPoolSar + 0.01) {
+    if (withdrawAmountNum > walletBalanceSar + 0.01) {
       setFormError(
-        `المبلغ المدخل أكبر من رصيد الأرباح المتاح حالياً (${availableProfitPoolSar.toFixed(2)} ر.س).`
+        `المبلغ المدخل أكبر من رصيد المحفظة المتاح حالياً (${walletBalanceSar.toFixed(2)} ر.س).`
       );
       return;
     }
 
     onWithdrawProfits({
-      amountSar: round2(Math.min(withdrawAmountNum, availableProfitPoolSar)),
+      amountSar: round2(Math.min(withdrawAmountNum, walletBalanceSar)),
       date: withdrawDate || todayIso,
-      note: withdrawNote.trim() || 'سحب أرباح نقدية من المحفظة',
+      note: withdrawNote.trim() || 'سحب نقدي من المحفظة',
     });
     onClose();
   };
@@ -251,12 +283,12 @@ export function ProfitActionsModal({
 
         <div className="flex items-center justify-between border-b border-stone-200 px-5 py-4">
           <h2 id="profit-actions-modal-title" className="text-base font-bold text-slate-950">
-            إدارة الأرباح والتوزيعات
+            إدارة المحفظة والتوزيعات
           </h2>
           <button
             type="button"
             onClick={onClose}
-            aria-label="إغلاق نافذة الأرباح"
+            aria-label="إغلاق نافذة المحفظة"
             className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-500 hover:bg-stone-100 hover:text-slate-900"
           >
             <X className="h-5 w-5" />
@@ -265,20 +297,34 @@ export function ProfitActionsModal({
 
         <div className="space-y-5 p-5">
           {/* Mode Tabs */}
-          <div className="grid grid-cols-2 gap-1 rounded-xl bg-stone-100 p-1">
+          <div className="grid grid-cols-3 gap-1 rounded-xl bg-stone-100 p-1">
+            <button
+              type="button"
+              onClick={() => {
+                setMode('deposit');
+                setFormError(null);
+              }}
+              className={`min-h-[40px] rounded-lg px-2 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                mode === 'deposit'
+                  ? 'bg-white text-slate-950 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              إيداع رصيد
+            </button>
             <button
               type="button"
               onClick={() => {
                 setMode('announce');
                 setFormError(null);
               }}
-              className={`min-h-[40px] rounded-lg px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+              className={`min-h-[40px] rounded-lg px-2 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
                 mode === 'announce'
                   ? 'bg-white text-slate-950 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              إعلان توزيع أرباح
+              إعلان توزيع
             </button>
             <button
               type="button"
@@ -286,18 +332,113 @@ export function ProfitActionsModal({
                 setMode('withdraw');
                 setFormError(null);
               }}
-              className={`min-h-[40px] rounded-lg px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+              className={`min-h-[40px] rounded-lg px-2 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
                 mode === 'withdraw'
                   ? 'bg-white text-slate-950 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              سحب الأرباح
+              سحب رصيد
             </button>
           </div>
 
-          {mode === 'announce' ? (
-            <form onSubmit={handleAnnounceSubmit} className="space-y-4">
+          {mode === 'deposit' ? (
+            <form onSubmit={handleDepositSubmit} noValidate className="space-y-4">
+              <div className="rounded-xl border border-emerald-900/15 bg-emerald-50/50 p-4 flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-medium text-emerald-950/80">رصيد المحفظة الحالي</p>
+                  <p data-testid="deposit-current-balance" className="mt-0.5 text-2xl font-bold text-[#0F5132]">
+                    <Money value={walletBalanceSar} />
+                  </p>
+                </div>
+                <span className="text-[11px] font-medium text-emerald-900/75">
+                  إضافة يدوية
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor="deposit-amount"
+                    className="mb-1 block text-xs font-semibold text-slate-700"
+                  >
+                    مبلغ الإيداع (ر.س)
+                  </label>
+                  <input
+                    id="deposit-amount"
+                    type="text"
+                    inputMode="decimal"
+                    value={depositAmountStr}
+                    onChange={(e) => setDepositAmountStr(e.target.value)}
+                    placeholder="مثال: 5000"
+                    className="min-h-[44px] w-full rounded-xl border border-stone-200 bg-white px-3.5 text-sm font-mono num-ltr focus:border-[#0F5132] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="deposit-date"
+                    className="mb-1 block text-xs font-semibold text-slate-700"
+                  >
+                    تاريخ الإيداع
+                  </label>
+                  <input
+                    id="deposit-date"
+                    type="date"
+                    value={depositDate}
+                    onChange={(e) => setDepositDate(e.target.value)}
+                    className="min-h-[44px] w-full rounded-xl border border-stone-200 bg-white px-3.5 text-sm font-mono num-ltr focus:border-[#0F5132] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="deposit-note"
+                  className="mb-1 block text-xs font-semibold text-slate-700"
+                >
+                  ملاحظة الإيداع (اختياري)
+                </label>
+                <input
+                  id="deposit-note"
+                  type="text"
+                  value={depositNote}
+                  onChange={(e) => setDepositNote(e.target.value)}
+                  placeholder="مثال: تحويل بنكي لزيادة رصيد المحفظة"
+                  className="min-h-[42px] w-full rounded-xl border border-stone-200 bg-white px-3.5 text-sm focus:border-[#0F5132] focus:outline-none"
+                />
+              </div>
+
+              <div className="rounded-xl border border-stone-200 bg-stone-50/70 px-3.5 py-2.5 text-xs flex items-center justify-between">
+                <span className="text-slate-600">رصيد المحفظة بعد الإيداع:</span>
+                <Money value={balanceAfterDepositSar} className="font-bold text-[#0F5132]" />
+              </div>
+
+              {formError && (
+                <p role="alert" className="rounded-xl bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-700">
+                  {formError}
+                </p>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="min-h-[44px] rounded-xl border border-stone-200 bg-white px-4 text-sm font-semibold text-slate-700 hover:bg-stone-50"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="submit"
+                  data-testid="submit-deposit-wallet-btn"
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-[#0F5132] px-5 text-sm font-semibold text-white hover:bg-[#0B3D26]"
+                >
+                  <ArrowUpRight className="h-4 w-4" />
+                  <span>إضافة الرصيد للمحفظة</span>
+                </button>
+              </div>
+            </form>
+          ) : mode === 'announce' ? (
+            <form onSubmit={handleAnnounceSubmit} noValidate className="space-y-4">
               {holdings.length === 0 ? (
                 <div className="rounded-xl border border-stone-200 bg-stone-50 px-4 py-6 text-center text-sm text-slate-600">
                   أضف شركة إلى محفظتك أولاً لحساب إعلانات توزيعاتها تلقائياً.
@@ -584,18 +725,18 @@ export function ProfitActionsModal({
               )}
             </form>
           ) : (
-            <form onSubmit={handleWithdrawSubmit} className="space-y-4">
+            <form onSubmit={handleWithdrawSubmit} noValidate className="space-y-4">
               <div className="rounded-xl border border-stone-200 bg-stone-50/80 p-4 flex items-center justify-between gap-3">
                 <div>
-                  <p className="text-xs font-medium text-slate-500">رصيد الأرباح المتاح للسحب</p>
+                  <p className="text-xs font-medium text-slate-500">رصيد المحفظة المتاح للسحب</p>
                   <p data-testid="withdraw-available-balance" className="mt-0.5 text-2xl font-bold text-slate-950">
-                    <Money value={availableProfitPoolSar} />
+                    <Money value={walletBalanceSar} />
                   </p>
                 </div>
-                {availableProfitPoolSar > 0 && (
+                {walletBalanceSar > 0 && (
                   <button
                     type="button"
-                    onClick={() => setWithdrawAmountStr(String(availableProfitPoolSar))}
+                    onClick={() => setWithdrawAmountStr(String(walletBalanceSar))}
                     className="min-h-[36px] rounded-xl border border-emerald-900/20 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-[#0F5132] hover:bg-emerald-100 whitespace-nowrap"
                   >
                     سحب كامل الرصيد
@@ -613,10 +754,8 @@ export function ProfitActionsModal({
                   </label>
                   <input
                     id="withdraw-amount"
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    max={availableProfitPoolSar}
+                    type="text"
+                    inputMode="decimal"
                     value={withdrawAmountStr}
                     onChange={(e) => setWithdrawAmountStr(e.target.value)}
                     placeholder="مثال: 500"
@@ -658,7 +797,7 @@ export function ProfitActionsModal({
               </div>
 
               <div className="rounded-xl border border-stone-200 bg-stone-50/70 px-3.5 py-2.5 text-xs flex items-center justify-between">
-                <span className="text-slate-600">رصيد الأرباح المتبقي بعد السحب:</span>
+                <span className="text-slate-600">رصيد المحفظة المتبقي بعد السحب:</span>
                 <Money value={remainingAfterWithdrawSar} className="font-bold text-slate-950" />
               </div>
 
@@ -679,11 +818,11 @@ export function ProfitActionsModal({
                 <button
                   type="submit"
                   data-testid="submit-withdraw-profits-btn"
-                  disabled={availableProfitPoolSar <= 0}
+                  disabled={walletBalanceSar <= 0}
                   className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-slate-950 px-5 text-sm font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <ArrowDownLeft className="h-4 w-4" />
-                  <span>تأكيد سحب الأرباح</span>
+                  <span>تأكيد السحب</span>
                 </button>
               </div>
             </form>

@@ -22,6 +22,7 @@ import {
   toSar,
 } from '../utils/portfolioMath';
 import { lookupStockByQuery } from '../services/api';
+import { parseArabicNumber } from '../utils/dividendAnnouncements';
 import { Money, SharesDisplay } from './Formatters';
 
 interface TransactionModalProps {
@@ -305,19 +306,19 @@ export function TransactionModal({
   const activeCurrency: CurrencyCode =
     stockMode === 'existing' ? activeAsset?.currency ?? 'SAR' : newCurrency;
 
-  const sharesNum = Number(sharesStr) || 0;
-  const priceNum = Number(priceStr) || 0;
-  const customProfitNum = Number(customProfitSarStr) || 0;
+  const sharesNum = Math.max(0, parseArabicNumber(sharesStr));
+  const priceNum = Math.max(0, parseArabicNumber(priceStr));
+  const customProfitNum = Math.max(0, parseArabicNumber(customProfitSarStr));
   const activeSymbolKey = stockMode === 'existing' ? selectedSymbol : newSymbol;
   const ownedSelectedShares =
     holdingSharesBySymbol[activeSymbolKey.trim().toUpperCase()] ??
     holdingSharesBySymbol[canonicalSymbolKey(activeSymbolKey)] ??
     0;
-  const splitFactorNum = Number(splitFactorStr) || 0;
+  const splitFactorNum = Math.max(0, parseArabicNumber(splitFactorStr));
   const computedBonusShares = useMemo(() => {
     if (bonusInputMode === 'shares') return sharesNum;
-    const n = Number(bonusRatioNew) || 0;
-    const per = Number(bonusRatioPer) || 0;
+    const n = Math.max(0, parseArabicNumber(bonusRatioNew));
+    const per = Math.max(0, parseArabicNumber(bonusRatioPer));
     if (n <= 0 || per <= 0 || ownedSelectedShares <= 0) return 0;
     return Math.round(((ownedSelectedShares * n) / per) * 10000) / 10000;
   }, [bonusInputMode, sharesNum, bonusRatioNew, bonusRatioPer, ownedSelectedShares]);
@@ -450,7 +451,7 @@ export function TransactionModal({
             currency: newCurrency,
             currentPrice: priceNum > 0 ? priceNum : 1,
             changePercent: 0,
-            dividendYieldPercent: Math.max(0, Number(newYield) || 0),
+            dividendYieldPercent: Math.max(0, parseArabicNumber(newYield)),
             priceSource: priceNum > 0 ? 'سعر السوق / الشراء' : 'تقديري',
             zakatStatus: newZakatStatus,
             zakatNote:
@@ -471,7 +472,7 @@ export function TransactionModal({
     }
 
     if (txType === 'dividend') {
-      const amount = Number(dividendAmountStr);
+      const amount = parseArabicNumber(dividendAmountStr);
       if (!Number.isFinite(amount) || amount <= 0) {
         setFormError('يرجى إدخال مبلغ الأرباح أو التوزيعات النقدية بشكل صحيح.');
         return;
@@ -626,7 +627,7 @@ export function TransactionModal({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-5 p-5">
+        <form onSubmit={handleSubmit} noValidate className="space-y-5 p-5">
           {/* Operation Type Segmented Tabs */}
           <div className="grid grid-cols-2 gap-1 rounded-xl bg-stone-100 p-1 sm:grid-cols-4">
             {(
@@ -824,7 +825,7 @@ export function TransactionModal({
                       className="min-h-[40px] w-full rounded-xl border border-stone-200 bg-white px-3 text-sm"
                     />
                   </div>
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className={txType === 'buy' ? 'grid grid-cols-2 gap-2' : ''}>
                     <div>
                       <label htmlFor="new-market" className="mb-1 block text-xs font-medium text-slate-700">
                         السوق
@@ -843,20 +844,22 @@ export function TransactionModal({
                         <option value="US">أمريكي ($)</option>
                       </select>
                     </div>
-                    <div>
-                      <label htmlFor="new-yield" className="mb-1 block text-xs font-medium text-slate-700">
-                        العائد %
-                      </label>
-                      <input
-                        id="new-yield"
-                        type="number"
-                        step="0.1"
-                        min="0"
-                        value={newYield}
-                        onChange={(e) => setNewYield(e.target.value)}
-                        className="min-h-[40px] w-full rounded-xl border border-stone-200 bg-white px-2 text-sm font-mono num-ltr"
-                      />
-                    </div>
+                    {txType === 'buy' && (
+                      <div>
+                        <label htmlFor="new-yield" className="mb-1 block text-xs font-medium text-slate-700">
+                          العائد % (اختياري)
+                        </label>
+                        <input
+                          id="new-yield"
+                          type="text"
+                          inputMode="decimal"
+                          value={newYield}
+                          onChange={(e) => setNewYield(e.target.value)}
+                          placeholder="اختياري"
+                          className="min-h-[40px] w-full rounded-xl border border-stone-200 bg-white px-2 text-sm font-mono num-ltr"
+                        />
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
@@ -873,7 +876,7 @@ export function TransactionModal({
                 <input
                   id="dividend-amount"
                   type="number"
-                  step="0.01"
+                  step="any"
                   min="0"
                   value={dividendAmountStr}
                   onChange={(e) => setDividendAmountStr(e.target.value)}
@@ -1244,7 +1247,7 @@ export function TransactionModal({
                   <input
                     id="mixed-profit-amount"
                     type="number"
-                    step="0.01"
+                    step="any"
                     min="0"
                     value={customProfitSarStr}
                     onChange={(e) => setCustomProfitSarStr(e.target.value)}

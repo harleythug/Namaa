@@ -1,12 +1,14 @@
 import { useMemo, useState } from 'react';
 import {
   ArrowDownLeft,
+  ArrowUpRight,
   CalendarClock,
   Check,
   ExternalLink,
   FileSpreadsheet,
   FileText,
   Gift,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
@@ -31,7 +33,11 @@ import {
   round2,
   stripTadawulSuffix,
 } from '../utils/portfolioMath';
-import { calculateAnnouncementPayoutSar } from '../utils/dividendAnnouncements';
+import {
+  calculateAnnouncementPayoutSar,
+  parseArabicNumber,
+  WALLET_DEPOSIT_SYMBOL,
+} from '../utils/dividendAnnouncements';
 import { Money, SharesDisplay, SignedPercent } from './Formatters';
 import type { ProfitModalMode } from './ProfitActionsModal';
 
@@ -58,6 +64,7 @@ interface OverviewViewProps {
   }) => void;
   onOpenProfitModal: (opts: { mode: ProfitModalMode; symbol?: string }) => void;
   onDeleteAnnouncement: (id: string) => void;
+  onUpdateTransactionTotal: (txId: string, newTotalSar: number) => void;
   onLoadExample10050: () => void;
   onOpenAdvisor: () => void;
   onOpenStatementImport: () => void;
@@ -87,6 +94,7 @@ export function OverviewView({
   onOpenModal,
   onOpenProfitModal,
   onDeleteAnnouncement,
+  onUpdateTransactionTotal,
   onLoadExample10050,
   onOpenAdvisor,
   onOpenStatementImport,
@@ -96,6 +104,8 @@ export function OverviewView({
 }: OverviewViewProps) {
   const [filter, setFilter] = useState<HoldingFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [editingWalletTxId, setEditingWalletTxId] = useState<string | null>(null);
+  const [editingWalletAmountStr, setEditingWalletAmountStr] = useState('');
 
   const announcedBySymbol = useMemo(() => {
     const map = new Map<
@@ -152,6 +162,50 @@ export function OverviewView({
     () => detectedRecentWithPayouts.reduce((sum, row) => round2(sum + row.payoutSar), 0),
     [detectedRecentWithPayouts]
   );
+
+  const recentWalletMovements = useMemo(() => {
+    const assetLookup = new Map<string, StockAsset>();
+    for (const a of assets) {
+      assetLookup.set(canonicalSymbolKey(a.symbol), a);
+    }
+    return [...transactions]
+      .filter((tx) => tx.type === 'deposit' || tx.type === 'sell' || tx.type === 'dividend')
+      .sort((a, b) => b.date.localeCompare(a.date))
+      .slice(0, 6)
+      .map((tx) => {
+        const matched = assetLookup.get(canonicalSymbolKey(tx.symbol));
+        const stockName =
+          tx.type === 'deposit' || tx.symbol === WALLET_DEPOSIT_SYMBOL
+            ? ''
+            : matched?.name ?? (tx.symbol === 'PORTFOLIO-DIV' ? 'المحفظة' : stripTadawulSuffix(tx.symbol));
+        const kindLabel =
+          tx.type === 'deposit'
+            ? 'إيداع مبلغ'
+            : tx.type === 'sell'
+            ? `بيع سهم · ${stockName}`
+            : `توزيع أرباح · ${stockName}`;
+        const modeTag = tx.type === 'deposit' ? 'يدوي' : 'تلقائي';
+        return {
+          tx,
+          kindLabel,
+          modeTag,
+        };
+      });
+  }, [transactions, assets]);
+
+  const startEditingWalletTx = (tx: PortfolioTransaction) => {
+    setEditingWalletTxId(tx.id);
+    setEditingWalletAmountStr(String(tx.totalAmountSar));
+  };
+
+  const commitEditingWalletTx = (txId: string) => {
+    const parsed = parseArabicNumber(editingWalletAmountStr);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      onUpdateTransactionTotal(txId, parsed);
+    }
+    setEditingWalletTxId(null);
+    setEditingWalletAmountStr('');
+  };
 
   const filteredHoldings = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -354,15 +408,17 @@ export function OverviewView({
             </div>
           </div>
 
-          {/* Left Column (RTL — Directly Opposite Market Value): Dedicated Profits Box */}
+          {/* Left Column (RTL — Directly Opposite Market Value): Dedicated Wallet Box (المحفظة) */}
           <div
             data-testid="hero-profits-box"
             className="flex flex-col justify-between gap-3.5 rounded-2xl border border-emerald-900/15 bg-emerald-50/40 p-4 sm:p-5 lg:col-span-5"
           >
-            <div className="space-y-1.5">
+            <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <p className="text-sm font-bold text-emerald-950">الأرباح</p>
+                  <p data-testid="wallet-box-title" className="text-sm font-bold text-emerald-950">
+                    المحفظة
+                  </p>
                   {totalPendingAnnouncedSar > 0 && (
                     <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#0F5132]">
                       <CalendarClock className="h-3.5 w-3.5" />
@@ -385,41 +441,169 @@ export function OverviewView({
                 </button>
               </div>
 
-              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+              <div className="space-y-1">
                 <p
                   data-testid="hero-profits-balance"
                   className="text-2xl font-bold tracking-tight text-[#0F5132] sm:text-3xl"
                 >
                   <Money
-                    value={summary.availableProfitPoolSar}
+                    value={summary.walletBalanceSar}
                     unitClassName="text-sm sm:text-base font-sans font-medium text-emerald-900/70"
                   />
                 </p>
-                {summary.totalDividendsReceivedSar > 0 &&
-                  summary.totalDividendsReceivedSar !== summary.availableProfitPoolSar && (
-                    <span className="text-xs text-slate-600">
-                      إجمالي المستلم{' '}
+
+                {/* Cash Source Summary (Deposits / Sales / Dividends / Withdrawals) */}
+                <div
+                  data-testid="wallet-source-breakdown"
+                  className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-slate-600"
+                >
+                  {summary.totalCashDepositedSar > 0 && (
+                    <span>
+                      إيداع{' '}
                       <Money
-                        value={summary.totalDividendsReceivedSar}
-                        className="font-semibold text-slate-800"
+                        value={summary.totalCashDepositedSar}
+                        className="font-semibold text-slate-900"
                       />
                     </span>
                   )}
-                {summary.totalProfitsWithdrawnSar > 0 && (
-                  <span className="text-xs text-slate-600">
-                    تم سحب{' '}
-                    <Money
-                      value={summary.totalProfitsWithdrawnSar}
-                      className="font-semibold text-slate-800"
-                    />
-                  </span>
-                )}
+                  {summary.totalSaleProceedsSar > 0 && (
+                    <span>
+                      بيع{' '}
+                      <Money
+                        value={summary.totalSaleProceedsSar}
+                        className="font-semibold text-slate-900"
+                      />
+                    </span>
+                  )}
+                  {summary.totalDividendsReceivedSar > 0 && (
+                    <span>
+                      توزيعات{' '}
+                      <Money
+                        value={summary.totalDividendsReceivedSar}
+                        className="font-semibold text-[#0F5132]"
+                      />
+                    </span>
+                  )}
+                  {summary.totalProfitsWithdrawnSar > 0 && (
+                    <span>
+                      سحب{' '}
+                      <Money
+                        value={summary.totalProfitsWithdrawnSar}
+                        className="font-semibold text-amber-800"
+                      />
+                    </span>
+                  )}
+                  {summary.totalCashDepositedSar === 0 &&
+                    summary.totalSaleProceedsSar === 0 &&
+                    summary.totalDividendsReceivedSar === 0 && (
+                      <span className="text-emerald-950/75">
+                        يُحدَّث تلقائياً عند بيع الأسهم أو توزيع الأرباح، أو يدوياً عند إيداع رصيد.
+                      </span>
+                    )}
+                </div>
               </div>
 
-              <p className="text-[11px] leading-relaxed text-emerald-950/75">
-                تُرصَد التوزيعات الرسمية تلقائياً وتُضاف يوم الاستحقاق، ويُخصم منها عند شراء أسهم
-                مجانية أو سحب الأرباح.
-              </p>
+              {/* Recent Wallet Cash Movements (Deposit / Sell / Dividend) with Inline Total Editing */}
+              {recentWalletMovements.length > 0 && (
+                <div
+                  data-testid="wallet-movements-list"
+                  className="mt-1.5 space-y-1 border-t border-emerald-900/10 pt-2"
+                >
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-emerald-950/80">
+                    <span>حركات المحفظة (إيداع · بيع · توزيع)</span>
+                    <span className="text-[10px] font-normal text-slate-500">اضغط القلم لتعديل الإجمالي</span>
+                  </div>
+                  <div className="max-h-28 space-y-1 overflow-y-auto pl-0.5">
+                    {recentWalletMovements.map(({ tx, kindLabel, modeTag }) => {
+                      const isEditing = editingWalletTxId === tx.id;
+                      return (
+                        <div
+                          key={tx.id}
+                          data-testid={`wallet-movement-${tx.type}`}
+                          className="flex items-center justify-between gap-2 rounded-lg bg-white/85 px-2.5 py-1.5 text-[11px]"
+                        >
+                          <div className="min-w-0">
+                            <div className="truncate font-semibold text-slate-900">
+                              {kindLabel}
+                            </div>
+                            <div className="flex items-center gap-1.5 text-[10px] text-slate-500">
+                              <span className="font-mono num-ltr inline-block">{tx.date}</span>
+                              <span aria-hidden="true">·</span>
+                              <span
+                                className={
+                                  tx.type === 'deposit'
+                                    ? 'font-medium text-slate-700'
+                                    : 'font-medium text-emerald-800'
+                                }
+                              >
+                                {modeTag}
+                              </span>
+                            </div>
+                          </div>
+
+                          {isEditing ? (
+                            <div className="flex items-center gap-1 shrink-0">
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                data-testid="wallet-edit-tx-input"
+                                aria-label={`تعديل إجمالي ${kindLabel}`}
+                                value={editingWalletAmountStr}
+                                onChange={(e) => setEditingWalletAmountStr(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    commitEditingWalletTx(tx.id);
+                                  } else if (e.key === 'Escape') {
+                                    setEditingWalletTxId(null);
+                                  }
+                                }}
+                                autoFocus
+                                className="h-7 w-22 rounded-md border border-[#0F5132] bg-white px-2 text-xs font-mono font-bold text-slate-950 num-ltr focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                data-testid="wallet-save-tx-btn"
+                                onClick={() => commitEditingWalletTx(tx.id)}
+                                aria-label="حفظ الإجمالي الجديد"
+                                className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-[#0F5132] text-white hover:bg-[#0B3D26]"
+                              >
+                                <Check className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingWalletTxId(null)}
+                                aria-label="إلغاء التعديل"
+                                className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-stone-200 bg-white text-slate-500 hover:bg-stone-100"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <Money
+                                value={tx.totalAmountSar}
+                                showPlus
+                                className="font-bold text-[#0F5132]"
+                              />
+                              <button
+                                type="button"
+                                data-testid="wallet-edit-tx-btn"
+                                onClick={() => startEditingWalletTx(tx)}
+                                aria-label={`تعديل إجمالي ${kindLabel}`}
+                                title="تعديل الإجمالي"
+                                className="inline-flex h-6 w-6 items-center justify-center rounded text-slate-400 transition-colors hover:bg-emerald-50 hover:text-[#0F5132]"
+                              >
+                                <Pencil className="h-3 w-3" />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {pendingAnnouncements.length > 0 && (
                 <div
@@ -496,7 +680,7 @@ export function OverviewView({
                     )}
                   </div>
 
-                  <div className="max-h-36 space-y-1 overflow-y-auto pl-0.5">
+                  <div className="max-h-24 space-y-1 overflow-y-auto pl-0.5">
                     {detectedRecentWithPayouts.slice(0, 5).map((row) => (
                       <div
                         key={`${row.item.symbol}-${row.item.eligibilityDate}-${row.item.dividendPerShare}`}
@@ -552,13 +736,22 @@ export function OverviewView({
             <div className="flex flex-wrap items-center gap-2 pt-1">
               <button
                 type="button"
+                data-testid="open-deposit-wallet-btn"
+                onClick={() => onOpenProfitModal({ mode: 'deposit' })}
+                className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#0F5132] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#0B3D26] whitespace-nowrap"
+              >
+                <ArrowUpRight className="h-3.5 w-3.5 shrink-0" />
+                <span>إيداع رصيد</span>
+              </button>
+              <button
+                type="button"
                 data-testid="open-withdraw-profits-btn"
                 onClick={() => onOpenProfitModal({ mode: 'withdraw' })}
-                disabled={summary.availableProfitPoolSar <= 0}
+                disabled={summary.walletBalanceSar <= 0}
                 className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-slate-950 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap"
               >
                 <ArrowDownLeft className="h-3.5 w-3.5 shrink-0" />
-                <span>سحب الأرباح</span>
+                <span>سحب</span>
               </button>
               <button
                 type="button"
@@ -657,14 +850,14 @@ export function OverviewView({
           </div>
 
           <div className="space-y-1 text-right xl:border-r xl:border-stone-200 xl:pr-5">
-            <p className="text-xs font-medium text-slate-500">رصيد الأرباح المتاح لإعادة الاستثمار</p>
+            <p className="text-xs font-medium text-slate-500">رصيد المحفظة النقدي</p>
             <p data-testid="available-profit-pool" className="text-2xl font-semibold text-slate-950">
               <Money
-                value={summary.availableProfitPoolSar}
+                value={summary.walletBalanceSar}
                 unitClassName="text-sm font-sans font-normal text-slate-500"
               />
             </p>
-            {summary.availableProfitPoolSar > 0 ? (
+            {summary.walletBalanceSar > 0 ? (
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <button
                   type="button"
